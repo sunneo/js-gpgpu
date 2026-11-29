@@ -24,12 +24,6 @@
 
 各後端的實測狀態以 FloatingAssistant repo 的設計文件為準（`DESIGN.gpgpu.md`、`DESIGN.webgpu-cuda.md`、`DESIGN.pyopencl.md`），本 repo 沒有數字。
 
-## 延伸環境
-
-`extensions/` 放與 gpgpu 相關、但不屬於核心的延伸環境（獨立資料夾，之後有需要再切出）：
-
-- `extensions/qwen3/`：Qwen3 相關（授權待查證，見 THIRD-PARTY-NOTICES.md）。
-
 ## 授權
 
 MIT，見 [LICENSE](LICENSE)。第三方元件見 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
