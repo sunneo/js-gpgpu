@@ -2,7 +2,7 @@
 'use strict';
 const assert = require('assert');
 const KS = require('./kernel_select.js');
-const ops = require('./infer_ops.js');
+const ops = require('../ops/infer_ops.js');
 
 let pass = 0;
 async function t(name, fn) { try { await fn(); pass++; console.log('ok  ' + name); } catch (e) { console.log('FAIL ' + name + '：' + ((e && e.stack) || e)); process.exitCode = 1; } }

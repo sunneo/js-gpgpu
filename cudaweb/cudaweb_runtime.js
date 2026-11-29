@@ -54,7 +54,7 @@
     // 前向精度（O8 能力分支）：有 shader-f16 才可能選 f16；但 f16 矩陣乘尚未接進 mm_ops，所以目前即使有 shader-f16 也如實回報 f32。
     rt.precision = async () => {
       const dev = await device();
-      const pickFn = opts.pickForwardPrecision || (typeof require === 'function' ? require('./device_pick.js').pickForwardPrecision : null);
+      const pickFn = opts.pickForwardPrecision || (typeof require === 'function' ? require('../core/device_pick.js').pickForwardPrecision : null);
       return pickFn ? pickFn(dev.features) : { precision: 'f32', accum: 'f32', reason: '無精度選擇函式' };
     };
     // 前向用 f16 的條件：呼叫端要求（opts.f16Forward）且裝置真的有 shader-f16；否則一律 f32。

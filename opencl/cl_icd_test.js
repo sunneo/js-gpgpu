@@ -1,7 +1,7 @@
 // node renderer/src/gpu/cl_icd_test.js — OpenCL ICD 載入器＋KIR 驅動（DESIGN.pyopencl.md）。
 // 驗證：ICD 登記與探測、端到端結果、錯誤碼、各項執行期優化（用裝置層的真實呼叫次數證明，不是只看載入器自己的計數）、優化不破壞正確性。
 const assert = require('assert');
-const ICD = require('./cl_icd.js'), K = require('./kir.js'), F = require('./cl_front.js');
+const ICD = require('./cl_icd.js'), K = require('../core/kir.js'), F = require('./cl_front.js');
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; } catch (e) { fail++; console.error('FAIL ' + name + '\n   ' + String(e.stack || e.message).split('\n').slice(0, 8).join('\n   ')); } };
 

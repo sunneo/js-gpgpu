@@ -2,7 +2,7 @@
 // 檢查碼、儲存介面卡（記憶體／檔案／模擬的非同步 IndexedDB）、LRU 淘汰與 TTL、多個載入器共用儲存體的索引合併、壞掉的儲存體與損毀的產物都不影響建置、
 // 以及最重要的：同一份 source 第二次起直接拿 binary（不經前端）、IL 層、binary 容器（clCreateProgramWithBinary）、鍵的正確性（選項、展開後的原始碼、目標）。
 const assert = require('assert'), crypto = require('crypto'), os = require('os'), path = require('path'), fs = require('fs');
-const CC = require('./cl_cache.js'), ICD = require('./cl_icd.js'), CLC = require('./clc_js.js'), SPV = require('./spv_js.js'), A = require('./spv_asm.js'), F = require('./spv_fixtures.js'), K = require('./kir.js'), FR = require('./cl_front.js'), WASM = require('./spv_wasm.js'), FE = require('./clc_spv.js'), K2 = require('./kir.js'), FR2 = require('./cl_front.js');
+const CC = require('./cl_cache.js'), ICD = require('./cl_icd.js'), CLC = require('./clc_js.js'), SPV = require('./spv_js.js'), A = require('./spv_asm.js'), F = require('./spv_fixtures.js'), K = require('../core/kir.js'), FR = require('./cl_front.js'), WASM = require('./spv_wasm.js'), FE = require('./clc_spv.js'), K2 = require('../core/kir.js'), FR2 = require('./cl_front.js');
 let pass = 0, fail = 0; const queue = [];
 const t = (name, fn) => queue.push([name, fn]);
 // 模擬非同步的 IndexedDB：每個操作多一個 microtask／macrotask 延遲，可注入失敗；多個實例共用同一份資料（像 Worker 與頁面）

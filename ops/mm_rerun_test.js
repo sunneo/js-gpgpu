@@ -3,9 +3,9 @@
 'use strict';
 const assert = require('assert');
 const mm = require('./mm_ops.js');
-const KS = require('./kernel_select.js');
-const KR = require('./kernel_race.js');
-const VR = require('./variant_race.js');
+const KS = require('../core/kernel_select.js');
+const KR = require('../core/kernel_race.js');
+const VR = require('../core/variant_race.js');
 
 let pass = 0;
 async function t(name, fn) { try { await fn(); pass++; console.log('ok  ' + name); } catch (e) { console.log('FAIL ' + name + '：' + ((e && e.stack) || e)); process.exitCode = 1; } }

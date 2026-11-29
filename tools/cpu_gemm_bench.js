@@ -1,10 +1,10 @@
 'use strict';
 // 純 CPU GEMM 基準量測（node，單執行緒，沒有 GPU）。量測時間取最小值（重複 REPS 次），報告 GFLOP/s。
 // 用法：node cpu_gemm_bench.js [kernelName ...]   kernelName: baseline | packed | wasm ...（沒給就跑全部已註冊的）
-const { cpuRowsRef } = require('./cpu_share.js');
+const { cpuRowsRef } = require('../ops/cpu_share.js');
 let gemmPacked = null, gemmPackedSimd = null;
-try { gemmPacked = require('./cpu_gemm.js').gemmPacked; } catch (_) { /* 尚未建立時略過 */ }
-try { gemmPackedSimd = require('./cpu_gemm.js').gemmPackedSimd; } catch (_) { /* 尚未建立時略過 */ }
+try { gemmPacked = require('../ops/cpu_gemm.js').gemmPacked; } catch (_) { /* 尚未建立時略過 */ }
+try { gemmPackedSimd = require('../ops/cpu_gemm.js').gemmPackedSimd; } catch (_) { /* 尚未建立時略過 */ }
 
 const REPS = 3;
 const SIZES = [[256, 256, 256], [512, 512, 512], [1024, 1024, 1024]];

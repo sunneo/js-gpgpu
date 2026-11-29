@@ -6,8 +6,8 @@
 //   matmulInt(...ops)                                                 （T1 WGSL i32 → cpu-js；結果必須與參考逐位相同）
 // 批次維：a 的批次 = 前導維乘積；b 的批次必須是 1（共用，一般權重）或與 a 相同（注意力）。
 const nn = require('./nn_ops.js');
-const MM_TILE = require('./gpu_core.js');
-const KS = require('./kernel_select.js');
+const MM_TILE = require('../core/gpu_core.js');
+const KS = require('../core/kernel_select.js');
 // 子群組核心（mm_subgroup.js）：載入失敗（例如嵌入的模組載入器沒有這個檔）就不提供，規則表不會選到它
 let SG = null;
 try { SG = require('./mm_subgroup.js'); } catch (_) { SG = null; }
@@ -329,7 +329,7 @@ const ROOF_CAL_LO = 8, ROOF_CAL_HI = 32;
 // dispatch(iters, n)：提交 n 次派發（每次 iters 次迭代），回傳這次提交的耗時（毫秒，Promise）。now()：取時間（測試可注入）。
 async function rooflineCalibrate(opts) {
   const dispatch = opts.dispatch, now = opts.now || nowMsCore;
-  const VR = require('./variant_race.js');
+  const VR = require('../core/variant_race.js');
   const t0 = now();
   const untrusted = (why) => ({ ok: false, untrusted: true, reason: '屋頂量測不可信：' + why + '（已中止，不再放大迭代數）' });
   await dispatch(ROOF_CAL_LO, 1);                           // 暖機（編譯），不計時
@@ -369,13 +369,13 @@ function measureRoofline(o) {
 }
 async function measureRooflineInner(o) {
   const opts = o || {};
-  const VR = require('./variant_race.js');
+  const VR = require('../core/variant_race.js');
   const gd = await nn.getDevice(opts.navigator);
   if (!gd.dev) return { ok: false, reason: '沒有 WebGPU（' + (gd.reason || '原因不明') + '）' };
   const dev = gd.dev;
   let lost = null; try { dev.lost.then((i) => { lost = (i && i.message) || 'lost'; }); } catch (_) { /* 監聽失敗不影響量測 */ }
   const caps = CAPS || KS.probeCaps(null, dev);
-  const sig = require('./profile_priors.js').capSig(caps), adapter = opts.adapterDesc || ADAPTER;
+  const sig = require('../core/profile_priors.js').capSig(caps), adapter = opts.adapterDesc || ADAPTER;
   const threads = 256 * 256, flopsPerIter = threads * 16 * 2;   // 每次迭代每執行緒 16 個 fma（每個 2 flop）
   const out = gpuBuf(dev, null, threads * 4);
   const pipe = dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code: ROOF_WGSL }), entryPoint: 'main' } });
@@ -430,7 +430,7 @@ async function calibrateSimple(sh, o) {
 }
 
 async function raceMatmul(M, K, N, opts) {
-  const VR = require('./variant_race.js');
+  const VR = require('../core/variant_race.js');
   const o = opts || {};
   const sh = { M: M, K: K, N: N };
   const key = KS.cacheKey(ADAPTER, 'matmul', sh, CAPS);
@@ -537,7 +537,7 @@ function getMatmulTuneContext() { return { adapter: ADAPTER, caps: CAPS }; }
 // 只讀，不量；量測由 startMatmulRace 做。store 沒給就用 variant_race 的預設（與 kernel_race 共用的 localStorage 快取，node 退記憶體）。
 async function initMatmulTuning(o) {
   const opts = o || {};
-  const VR = require('./variant_race.js');
+  const VR = require('../core/variant_race.js');
   // 已經設定過的能力（例如設定頁用 adapter 探測的結果）就沿用，不被裝置探測蓋掉：
   // 兩種探測的欄位來源不同（adapter 的功能 vs 請求過的裝置功能），會讓同一張卡的競賽鍵飄移，設定頁的表格就查不到勝者。
   const caps = CAPS || KS.probeCaps(null, opts.device || null);
@@ -571,7 +571,7 @@ async function startMatmulRaceInner(shapes, o) {
   const calibrate = opts.calibrate || calibrateSimple;
   if (!n) return out;
   // 競賽勝者要寫進表格讀的那個儲存（TUNE.store）：沒有就建一個，表格之後也讀同一個，否則表格看不到這次的結果
-  if (!TUNE.store) TUNE.store = require('./variant_race.js').createStore({});
+  if (!TUNE.store) TUNE.store = require('../core/variant_race.js').createStore({});
   // 校正在最小的形狀上做（派發量最少，也是現行保護過的那個形狀）
   let calib = null, calibErr = null;
   try { calib = await calibrate(list.slice().sort((x, y) => flopsOf(x) - flopsOf(y))[0], opts); } catch (e) { calibErr = String((e && e.message) || e).slice(0, 200); }

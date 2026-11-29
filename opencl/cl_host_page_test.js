@@ -1,9 +1,9 @@
 // node renderer/src/gpu/cl_host_page_test.js — 頁面端 OpenCL 主機（驅動註冊順序、經 JSON／位元組介面跑完整流程、GPU 路由）。
 // 沒有真 GPU：用 kir_host_hooks 的 force:'js'（只有 CPU 驅動），以及一個假的「WebGPU」掛鉤（帶計數器的裝置）驗證 GPU 驅動的路由與傳輸。
 const assert = require('assert');
-const ICD = require('./cl_icd.js'), OPS = require('./cl_host_ops.js'), CLC = require('./clc_js.js'), F = require('./cl_front.js'), K = require('./kir.js'), HOOKS = require('./kir_host_hooks.js'), PAGE = require('./cl_host_page.js');
+const ICD = require('./cl_icd.js'), OPS = require('./cl_host_ops.js'), CLC = require('./clc_js.js'), F = require('./cl_front.js'), K = require('../core/kir.js'), HOOKS = require('../core/kir_host_hooks.js'), PAGE = require('../platform/cl_host_page.js');
 let pass = 0, fail = 0; const t = async (n, f) => { try { await f(); pass++; } catch (e) { fail++; console.error('FAIL ' + n + '\n   ' + String(e.stack || e.message).split('\n').slice(0, 8).join('\n   ')); } };
-const mods = { FaClIcd: ICD, FaClHostOps: OPS, FaClc: CLC, FaClFront: F, FaKir: K, FaKirGen: require('./kir_gen.js'), FaKirHostHooks: HOOKS };
+const mods = { FaClIcd: ICD, FaClHostOps: OPS, FaClc: CLC, FaClFront: F, FaKir: K, FaKirGen: require('../core/kir_gen.js'), FaKirHostHooks: HOOKS };
 const f32 = (a) => new Uint8Array(new Float32Array(a).buffer), asF = (u8) => new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength >> 2);
 const SCALE = '__kernel void scale(__global const float* x, __global float* y, int n, float s) { int i = get_global_id(0); if (i < n) y[i] = x[i] * s; }';
 async function run(H, plat, N, data) {   // 走 _fa_opencl.call 的 JSON＋位元組介面的完整流程

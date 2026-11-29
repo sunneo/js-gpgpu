@@ -16,7 +16,7 @@
 // 沒有 Worker（makeWorker 回傳 null／丟錯）或 cores=0 → 一律回報 shared:false，由呼叫端走原路徑。
 
 const HS = require('./hetero_split.js');  // 分攤決策公式（見 docs/DESIGN.cudaweb-hetero.md 第 2 節）
-const GQ = require('./gpu_async_queue.js'); // 統一句柄：CPU 段與 GPU 段都是佇列上的提交（見設計文件第 4 節）
+const GQ = require('../core/gpu_async_queue.js'); // 統一句柄：CPU 段與 GPU 段都是佇列上的提交（見設計文件第 4 節）
 const CG = require('./cpu_gemm.js');        // 分塊＋WASM SIMD 主執行緒核心（docs/DESIGN.cpu-gemm.md）
 const CW = require('./cpu_gemm_wasm.js');   // WASM 位元組（送給 Worker；不支援 SIMD 時退回 cpuRowsRef）
 const CR = require('./cpu_gemm_rows.js');   // Worker 內的列區塊核心（自給自足，可 toString 進 Blob）

@@ -13,7 +13,7 @@ const nn = require('./nn_ops.js');
 // R5：im2col＋平鋪矩陣乘（conv2d 的 groups=1、N=1 路徑）；載入失敗就退回直接卷積（不會選到不存在的核心）
 let IM2COL = null, MM_TILED_WGSL = null;
 try { IM2COL = require('./conv_im2col.js'); } catch (_) { IM2COL = null; }
-try { MM_TILED_WGSL = require('./gpu_core.js').mmTileWgsl({ marker: 'matmul_tiled', dtype: 'f32' }); } catch (_) { MM_TILED_WGSL = null; }
+try { MM_TILED_WGSL = require('../core/gpu_core.js').mmTileWgsl({ marker: 'matmul_tiled', dtype: 'f32' }); } catch (_) { MM_TILED_WGSL = null; }
 
 function norm1(p) {
   const o = p || {};

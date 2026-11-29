@@ -6,20 +6,23 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 
+// W-8 之後模組分在子目錄：用 layout.json（套件根目錄）找到每個模組的檔案；require 只取最後的檔名
+const LAYOUT = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'layout.json'), 'utf8')).modules;
+const modName = (p) => path.posix.basename(String(p)).replace(/\.js$/, '');
 function fetchModules(entry) {
   const src = {}, queue = [entry];
   while (queue.length) {
     const n = queue.shift();
     if (src[n] !== undefined) continue;
-    src[n] = fs.readFileSync(path.join(__dirname, n + '.js'), 'utf8');
-    for (const m of src[n].matchAll(/require\(\s*['"]\.\/([\w.]+?)(?:\.js)?['"]\s*\)/g)) queue.push(m[1]);
+    src[n] = fs.readFileSync(path.join(__dirname, '..', LAYOUT[n], n + '.js'), 'utf8');
+    for (const m of src[n].matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) if (/^\.\.?\//.test(m[1])) queue.push(modName(m[1]));
   }
   return src;
 }
 function makeRequire(src) {
   const cache = {};
   const req = (p) => {
-    const n = String(p).replace(/^\.\//, '').replace(/\.js$/, '');
+    const n = modName(p);
     if (cache[n]) return cache[n].exports;
     if (src[n] === undefined) throw new Error('沒有模組 ' + p);
     const m = { exports: {} };

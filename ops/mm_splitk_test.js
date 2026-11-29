@@ -76,7 +76,7 @@ check('R4：不合法的工作群組大小丟錯（0、300、非整數）', () =
 
 function rng(seed) { let s = seed; return () => { s = (Math.imul(s, 1664525) + 1013904223) | 0; return (s >>> 0) / 4294967296 - 0.5; }; }
 // 訓練轉置版（flags：bit0＝transA、bit1＝transB，與 gpu_core.matmulTRef 相同）
-const G = require('./gpu_core.js');
+const G = require('../core/gpu_core.js');
 for (const flags of [1, 2, 3]) {
   check('轉置 flags=' + flags + '：simulate 對 matmulTRef 相對誤差 ≤ 1e-5（M=2、K=300、N=40）', () => {
     const r = rng(40 + flags);

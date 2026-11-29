@@ -1,8 +1,8 @@
 'use strict';
 // 變體競賽的真實計時（node，單執行緒）：1024³，每個變體取兩次最小值；勝者寫入記憶體後端（node 沒有 IndexedDB）。
 // 用法：node cpu_gemm_race_run.js
-const G = require('./cpu_gemm.js');
-const RACE = require('./cpu_gemm_race.js');
+const G = require('../ops/cpu_gemm.js');
+const RACE = require('../ops/cpu_gemm_race.js');
 const os = require('os');
 
 const N = 1024;

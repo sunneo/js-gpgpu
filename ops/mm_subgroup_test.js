@@ -6,7 +6,7 @@
 // 用法：node renderer/src/gpu/mm_subgroup_test.js
 const assert = require('assert');
 const SG = require('./mm_subgroup.js');
-const KS = require('./kernel_select.js');
+const KS = require('../core/kernel_select.js');
 const MM = require('./mm_ops.js');
 
 let passed = 0;

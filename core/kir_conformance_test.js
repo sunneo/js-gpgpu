@@ -1,7 +1,7 @@
 // node renderer/src/gpu/kir_conformance_test.js — KIR／OpenCL 一致性套件（node 版）：所有案例用 KIR 的 JS 後端（kir.runJs）當參考，
 // 與 double 參考解比對（容差與 kir_conformance_cases.js 相同）。真 GPU 的比對在 scripts/eval/kir_conformance.eval.js。
 const path = require('path');
-const K = require('./kir.js'), FR = require('./cl_front.js'), C = require('./kir_conformance_cases.js');
+const K = require('./kir.js'), FR = require('../opencl/cl_front.js'), C = require('./kir_conformance_cases.js');
 
 const parsed = FR.parseKernels(C.SRC);
 if (!parsed.ok) { console.error('cl_front 解析失敗：' + parsed.error); process.exitCode = 1; }

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const ops = require('./infer_ops.js');
 const poc = require('./infer_poc_core.js');
-const lite = require('./onnx_lite.js');
+const lite = require('../core/onnx_lite.js');
 
 let pass = 0;
 async function t(name, fn) { try { await fn(); pass++; console.log('ok  ' + name); } catch (e) { console.log('FAIL ' + name + '：' + ((e && e.stack) || e)); process.exitCode = 1; } }

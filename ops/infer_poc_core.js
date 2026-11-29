@@ -4,7 +4,7 @@
 // 主機端「膠水」（RMSNorm、動態量化、SiLU 相乘）兩條路徑共用同一份 CPU 程式，因此比對的差異只來自矩陣乘本身。
 'use strict';
 const ops = require('./infer_ops.js');
-const lite = require('./onnx_lite.js');
+const lite = require('../core/onnx_lite.js');
 
 const f = Math.fround;
 const MAX_CHUNK_BYTES = 64 * 1024 * 1024;  // 預設裝置的儲存緩衝上限是 128 MiB，lm_head 照列切成 ≤ 64 MiB 的塊

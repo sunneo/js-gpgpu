@@ -1,6 +1,6 @@
 // node renderer/src/gpu/kir_test.js — KIR（通用逐元素核心）＋OpenCL C 子集解析器＋JS 後端（DESIGN.webgpu-cuda.md §13）。
 // 每個核心都與手寫的 JS 參考實作比對（容差 gpu_core.tolerance）；超出子集的寫法要明確被拒絕。
-const K = require('./kir.js'), F = require('./cl_front.js');
+const K = require('./kir.js'), F = require('../opencl/cl_front.js');
 const { tolerance } = require('./gpu_core.js');
 let ok = 0; const bad = [];
 const check = (name, c, info) => { if (c) ok++; else bad.push(name + (info !== undefined ? ' ' + JSON.stringify(info).slice(0, 240) : '')); };

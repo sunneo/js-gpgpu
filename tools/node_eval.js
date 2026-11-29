@@ -4,8 +4,8 @@
 //   evalNode(op, attrs, ins, ops) → Promise<{ y, dims }>
 //   ins = [{ data: TypedArray, dims }|null, ...]（照 ONNX 輸入順序）；attrs = { strides, pads, dilations, group, output_padding }（整數陣列／數字）
 //   ops.gpu === false 強制 CPU 參考；ops.navigator 指定 WebGPU 入口；ops.lastInfo 回報層級。
-const CONV = require('./conv_ops.js');
-const MM = require('./mm_ops.js');
+const CONV = require('../ops/conv_ops.js');
+const MM = require('../ops/mm_ops.js');
 
 function scalar(t) { return t ? Number(t.data[0]) : 0; }
 async function evalNode(op, attrs, ins, ops) {

@@ -3,9 +3,9 @@
 // 目前已完成的操作：RMSNorm。之後依序加入 softmax、SiLU、RoPE、AdamW。
 // 注意：WGSL 原始碼在真 WebGPU 上尚未驗證；測試的假裝置用 CPU 參考版執行，只驗證主機端的綁定、回讀與降級流程。
 'use strict';
-const core = require('./gpu_core.js');
-const GP = require('./gpu_pool.js');
-const MMG = require('./mm_geom.js');
+const core = require('../core/gpu_core.js');
+const GP = require('../core/gpu_pool.js');
+const MMG = require('../core/mm_geom.js');
 
 const USAGE = { MAP_READ: 0x0001, COPY_SRC: 0x0004, COPY_DST: 0x0008, UNIFORM: 0x0040, STORAGE: 0x0080 };
 // WebGL2 常數（用數字，因為假 WebGL2 上下文沒有這些符號）

@@ -1,7 +1,7 @@
 // node renderer/src/gpu/spv_kir_test.js — SPIR-V→KIR（spv_kir.js）。差分測試：同一份 OpenCL C 經「clc 直接編譯成 JS」與「clc_spv→SPIR-V→KIR→FaKir.runJs」兩條路執行，結果要一致；
 // 子集之外的核心必須回報原因（載入器退回主機路線）。
 const assert = require('assert');
-const CLC = require('./clc_js.js'), F = require('./clc_spv.js'), K = require('./spv_kir.js'), KIR = require('./kir.js');
+const CLC = require('./clc_js.js'), F = require('./clc_spv.js'), K = require('./spv_kir.js'), KIR = require('../core/kir.js');
 let pass = 0, fail = 0; const t = (name, fn) => { try { fn(); pass++; } catch (e) { fail++; console.error('FAIL ' + name + '\n   ' + String(e.stack || e.message).split('\n').slice(0, 9).join('\n   ')); } };
 const f32 = (n, f) => Float32Array.from({ length: n }, (_, i) => f(i));
 function kirOf(src, name) { const il = F.compile(src, ''); assert.ok(il.ok, il.log); const r = K.compile(il.il); assert.ok(r.ok, r.log); const k = r.kernels[name]; return k; }

@@ -4,7 +4,7 @@
 // 原則：只接受 GPU 的結果（T1 WebGPU 或 T3 WebGL2）。兩者都不可用或失敗就丟錯／回 error，由呼叫端退回 ONNX 路徑，
 // 原因照實帶回。純 JS 不列入（比 ORT 慢，沒有意義）。
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./infer_ops.js'), require('./onnx_lite.js'));
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./infer_ops.js'), require('../core/onnx_lite.js'));
   else root.FaHeadService = factory(root.FaInferOps, root.FaOnnxLite);
 })(typeof self !== 'undefined' ? self : this, function (inferOps, lite) {
   'use strict';

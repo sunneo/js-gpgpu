@@ -4,7 +4,7 @@
 //   create(bytes, { dataFiles, ops, minMacs, TensorCtor }) → { inputNames, outputNames, run(feeds), info }
 //   feeds 值：{ type:'float32'|'int64'|'int32'|'bool', data, dims }（ORT Tensor 即可）；輸出同形（有 TensorCtor 就用它建，讓呼叫端拿到真的 ort Tensor）。
 //   info：{ runs, ms, nodes, gpuNote }；任何不支援的算子由 run 丟錯（呼叫端退回原 session，不偷偷略過）。
-const lite = require('./onnx_lite.js');
+const lite = require('../core/onnx_lite.js');
 const I = require('./onnx_interp.js');
 
 function toInternal(t) {

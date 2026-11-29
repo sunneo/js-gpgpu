@@ -3,7 +3,7 @@
 // 用途：整段模型的參考執行（例如 MOSS codec 解碼），之後把熱點算子（MatMul、Conv）換成 GPU 版。
 // 張量格式：{ d: number[]（形狀）, t: 'f'（float32）| 'i'（整數，以 Float64 儲存）| 'b'（布林，Uint8）, v: TypedArray }。
 // 只實作目前需要的算子；遇到沒實作的算子會直接丟錯（不偷偷略過）。
-const lite = require('./onnx_lite.js');
+const lite = require('../core/onnx_lite.js');
 const CONV = require('./conv_ops.js');
 const MORE = require('./onnx_ops_more.js');
 const MM = require('./mm_ops.js');

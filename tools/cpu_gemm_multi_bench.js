@@ -1,7 +1,7 @@
 'use strict';
 // 多核量測（node，持久工作者池）：1／2／4 個工作者沿 M 分割，量計算時間（不含工作者啟動），算加速比並驗證正確性。
-const G = require('D:/Downloads/videos-嗨投資-desktop-app/desktop-app/renderer/src/gpu/cpu_gemm.js');
-const { createRowPool } = require('D:/Downloads/videos-嗨投資-desktop-app/desktop-app/renderer/src/gpu/cpu_gemm_rows.js');
+const G = require('../ops/cpu_gemm.js');
+const { createRowPool } = require('../ops/cpu_gemm_rows.js');
 const fill = (len, s) => { const x = new Float32Array(len); for (let i = 0; i < len; i++) x[i] = (((i * 1103515245 + s * 12345) >>> 0) % 2001) / 1000 - 1; return x; };
 (async () => {
   const sz = 1024; const A = fill(sz * sz, 1), B = fill(sz * sz, 2);
