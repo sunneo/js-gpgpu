@@ -1,0 +1,31 @@
+{
+  "name": "js-gpgpu",
+  "version": "1.0.0",
+  "description": "GPU general-purpose computing layer for the browser and desktop: WebGPU, WebGL2, OpenCL (via KIR), cudaweb, and CPU sharing. Skeleton; API not yet populated.",
+  "license": "MIT",
+  "author": "sunneo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sunneo/js-gpgpu"
+  },
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "core/",
+    "ops/",
+    "opencl/",
+    "cudaweb/",
+    "platform/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {}
+}
