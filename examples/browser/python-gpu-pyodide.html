@@ -1,0 +1,125 @@
+<!doctype html>
+<!-- 狀態：未驗證（完整通過）。2026-11-29 在 Electron 44 實跑兩次：
+     ✔ Pyodide 314.0.7 與 numpy 從 jsDelivr 載入（約 4–8 秒）；
+     ✔ _fa_gpu 宿主通道可用：fa_gpu.info() 回報 hasWebGPU=true、deviceReady=true；
+     ✘ 四個範例執行時丟出 Traceback（錯誤全文未保存，原因未查明），因此沒有 GPU／CPU 數字，量測區段也沒有跑到。
+     兩次 Electron 實跑額度已用完，下一步：在本機重跑並保存完整 stderr 後修正。 -->
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>js-gpgpu：網頁 Python（Pyodide）的 numba／cupy GPU 路徑（未驗證）</title></head>
+<body>
+<h3>網頁 Python：numba／cupy 墊片 → WebGPU（Pyodide 從 CDN 載入）</h3>
+<pre id="out">載入 Pyodide（CDN）…</pre>
+<script src="../../platform/py_gpu_host.js"></script>
+<script type="module">
+// 需要本機伺服器（在 js-gpgpu 根目錄執行 python -m http.server 8081），再開 /examples/browser/python-gpu-pyodide.html。
+// Pyodide 與 numpy 由 jsDelivr 在頁面載入時取得（不下載到本機）。網路取不到時，頁面會明確寫「未驗證」。
+import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.mjs';
+const { createPyGpuHost } = window.FaPyGpuHost;   // 由上面的 classic script 設定（py_gpu_host.js 是 UMD）
+
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += '\n' + s; console.log(s); };
+out.textContent = '';
+
+const SHIM_FILES = ['fa_gpu.py', 'numba/__init__.py', 'numba/cuda.py', 'numba/wgsl.py', 'numba/openclc.py',
+  'cupy/__init__.py', 'cupy/cuda.py', 'pycuda/__init__.py', 'pycuda/autoinit.py', 'pycuda/compiler.py', 'pycuda/driver.py',
+  'torch/__init__.py', 'torch/cuda.py', 'torch/optim.py', 'torch/nn/__init__.py', 'torch/nn/functional.py'];
+const EXAMPLES = ['cuda-style/vadd_numba.py', 'cuda-style/reduce_numba.py', 'cuda-style/nbody_numba.py', 'cuda-style/matmul_cupy.py'];
+const BENCH = 'cuda-style/bench_numba.py';
+
+// cudaweb 的 require 載入器（與 cudaweb-matmul.html 相同），供 cupy 的 matmul 走 cudaweb（WebGPU）
+const resolvePath = (base, rel) => { const p = base.split('/'); p.pop(); for (const x of rel.split('/')) { if (x === '..') p.pop(); else if (x && x !== '.') p.push(x); } return p.join('/'); };
+async function loadCudaweb() {
+  const files = {};
+  const fetchClosure = async (path) => { if (files[path]) return; const s = await (await fetch('../../' + path)).text(); files[path] = s; for (const m of s.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) if (m[1].startsWith('.')) await fetchClosure(resolvePath(path, m[1])); };
+  await fetchClosure('cudaweb/cudaweb_runtime.js'); await fetchClosure('ops/mm_ops.js'); await fetchClosure('ops/nn_ops.js');
+  const cache = {};
+  const run = (path) => { if (cache[path]) return cache[path].exports; const mod = { exports: {} }; cache[path] = mod; new Function('require', 'module', 'exports', files[path])((r) => run(resolvePath(path, r)), mod, mod.exports); return mod.exports; };
+  return { CW: run('cudaweb/cudaweb_runtime.js'), nn: run('ops/nn_ops.js'), mm: run('ops/mm_ops.js') };
+}
+
+(async () => {
+  const t0 = performance.now();
+  let pyodide;
+  try {
+    pyodide = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/' });
+    await pyodide.loadPackage(['numpy']);
+  } catch (e) {
+    log('未驗證：無法從 CDN 載入 Pyodide 或 numpy（' + (e && e.message || e) + '）。這台機器的網路或 CDN 不可用，網頁 Python 路徑沒有實跑。');
+    log('EX-DONE'); return;
+  }
+  log('Pyodide 與 numpy 載入完成：' + Math.round(performance.now() - t0) + ' ms（CDN，頁面載入時取得）');
+
+  // 把 js-gpgpu 的 Python 檔放進 Pyodide 的檔案系統（/work/python 與 /work/examples），路徑與原始 repo 相同，範例的相對 sys.path 才會對
+  const put = async (rel, dst) => { const s = await (await fetch('../../' + rel)).text(); const full = '/work/' + dst; pyodide.FS.mkdirTree(full.slice(0, full.lastIndexOf('/'))); pyodide.FS.writeFile(full, s); return s.length; };
+  for (const f of SHIM_FILES) await put('python/' + f, 'python/' + f);
+  for (const f of EXAMPLES.concat([BENCH])) await put('examples/python/' + f, 'examples/python/' + f);
+
+  // 宿主：GPU（含 cudaweb matmul）與 CPU 基準（disabled）
+  let cw = null;
+  try { cw = await loadCudaweb(); } catch (e) { log('cudaweb 載入失敗（cupy matmul 會退回 CPU）：' + (e && e.message || e)); }
+  const matmul = cw ? (async (A, B, m, k, n) => { const rt = cw.CW.createRuntime({ nn: cw.nn, mm: cw.mm, navigator }); return (await rt.matmul(A, B, m, k, n)).result; }) : undefined;
+  const gpuHost = createPyGpuHost({ navigator, matmul });
+  const cpuHost = createPyGpuHost({ navigator, disabled: true });
+
+  let stderrBuf = [];
+  pyodide.setStderr({ batched: (s) => stderrBuf.push(s) });
+  pyodide.setStdout({ batched: () => {} });
+  await pyodide.runPythonAsync(`
+import sys, io, time, json, contextlib
+sys.path.insert(0, '/work/python')
+import fa_gpu
+fa_gpu.install()
+def run_file(path):
+    buf = io.StringIO()
+    g = {'__file__': path, '__name__': '__main__'}
+    t0 = time.perf_counter()
+    with contextlib.redirect_stdout(buf):
+        exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), g)
+    return (time.perf_counter() - t0) * 1000, buf.getvalue()
+`);
+  const runPy = async (expr) => JSON.parse(String(await pyodide.runPythonAsync(expr)));
+  // 先探測宿主通道（run_sync → _fa_gpu.call），確認不會卡住；卡住時這一行之後不會再印
+  pyodide.registerJsModule('_fa_gpu', gpuHost);
+  log('探測：fa_gpu.info() 開始');
+  log('探測結果：' + String(await pyodide.runPythonAsync('import json\njson.dumps(fa_gpu.info())')));
+  const RUN = (path) => `json.dumps(dict(zip(['ms','out','layer'], (lambda r: (r[0], r[1], fa_gpu.STATS.get('layer') or '未知'))(run_file('${path}')))))`;
+
+  // 1) 四個範例：GPU 路徑 與 CPU 基準（同一程式，只換宿主）
+  log('\n== 範例：GPU 路徑（宿主回報 WebGPU 才算）與 CPU 基準（宿主停用）==');
+  const rowsEx = [];
+  for (const f of EXAMPLES) {
+    const path = '/work/examples/python/' + f;
+    pyodide.registerJsModule('_fa_gpu', gpuHost); stderrBuf = [];
+    const g = await runPy(RUN(path)); const gErr = stderrBuf.join('');
+    pyodide.registerJsModule('_fa_gpu', cpuHost); stderrBuf = [];
+    const c = await runPy(RUN(path)); const cErr = stderrBuf.join('');
+    rowsEx.push({ f, g, c, gErr, cErr });
+    log('\n[' + f + ']\n  GPU 路徑：' + Math.round(g.ms) + ' ms，實際層：' + g.layer + '\n  ' + g.out.trim().split('\n').join('\n  ') +
+        '\n  CPU 基準：' + Math.round(c.ms) + ' ms，實際層：' + c.layer + '\n  CPU 模式的提示（stderr）：' + (cErr.trim().split('\n').filter((x) => /fa-bridge|GPU|CPU/.test(x)).slice(0, 2).join(' / ') || '（無）'));
+  }
+
+  // 2) 量測：numba vadd／reduce／nbody 與 cupy matmul，GPU 路徑 與 numpy CPU（bench_numba.py）
+  log('\n== 量測（GPU 路徑 = 墊片 → WebGPU；CPU = numpy 向量化，不含墊片的逐執行緒模擬）==');
+  const bench = async (kind, sizes) => {
+    pyodide.registerJsModule('_fa_gpu', gpuHost);
+    const fn = { vadd: 'bench_vadd', reduce: 'bench_reduce', nbody: 'bench_nbody', matmul: 'bench_matmul' }[kind];
+    const p = '/work/examples/python/' + BENCH;
+    const code = [
+      'import json as _j',
+      '_g = {"__file__": ' + JSON.stringify(p) + ', "__name__": "bench"}',
+      'exec(compile(open(' + JSON.stringify(p) + ', encoding="utf-8").read(), ' + JSON.stringify(p) + ', "exec"), _g)',
+      '_j.dumps([_g[' + JSON.stringify(fn) + ']', '(int(v)) for v in ' + JSON.stringify(sizes) + '])',
+    ].join('\n');
+    return JSON.parse(String(await pyodide.runPythonAsync(code)));
+  };
+  const benchRows = [];
+  for (const [kind, sizes] of [['vadd', [1 << 16, 1 << 18, 1 << 20, 1 << 22, 1 << 24]], ['reduce', [1 << 16, 1 << 18, 1 << 20, 1 << 22, 1 << 24]], ['nbody', [1024, 3072, 4096]], ['matmul', [128, 512]]]) {
+    try { for (const r of await bench(kind, sizes)) benchRows.push(r); }
+    catch (e) { log('量測 ' + kind + ' 失敗：' + (e && e.message || e)); }
+  }
+  log('\nbench | n | GPU 路徑（ms）| CPU numpy（ms）| 倍數 CPU÷GPU | 實際層 | 最大絕對誤差');
+  for (const r of benchRows) log(r.bench + ' | ' + r.n + ' | ' + r.gpu_ms.toFixed(2) + ' | ' + r.cpu_ms.toFixed(2) + ' | ' + (r.cpu_ms / r.gpu_ms).toFixed(2) + ' | ' + r.layer + ' | ' + r.err.toExponential(2));
+  window.__RESULT__ = { examples: rowsEx.map((x) => ({ f: x.f, gpu: x.g, cpu: x.c })), bench: benchRows };
+  log('EX-DONE');
+})().catch((e) => { log('失敗：' + (e && (e.message || e))); log('EX-DONE'); });
+</script>
+</body></html>
