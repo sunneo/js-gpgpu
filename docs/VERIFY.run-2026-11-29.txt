@@ -1,0 +1,87 @@
+
+(electron) 'console-message' arguments are deprecated and will be removed. Please use Event<WebContentsConsoleMessageEventParams> object instead.
+[page] %cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security
+  Policy set or a policy with "unsafe-eval" enabled. This exposes users of
+  this app to unnecessary security risks.
+
+For more information and help, consult
+https://electronjs.org/docs/tutorial/security.
+This warning will not show up
+once the app is packaged.
+[page] == JS 路徑 ==
+GPU：WebGPU（轉接器：nvidia）
+[page] ✔ 通過 JS 向量加法 N=2^20 | CPU 5.10 ms | GPU 12.70 ms | 倍數 CPU÷GPU 0.40 | 誤差 0.00e+0（容許 0）| 實際層：WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+[page] ✔ 通過 JS 歸約 N=2^20（每工作項 256） | CPU 1.60 ms | GPU 3.90 ms | 倍數 CPU÷GPU 0.41 | 誤差 0.00e+0（容許 0.000001）| 實際層：WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+[page] ✔ 通過 JS 矩陣乘 512×512×512 | CPU 577.50 ms | GPU 219.50 ms | 倍數 CPU÷GPU 2.63 | 誤差 0.00e+0（容許 0.001）| 實際層：WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+[page] ✔ 通過 JS n-body N=1024（x 加速度） | CPU 14.30 ms | GPU 3.90 ms | 倍數 CPU÷GPU 3.67 | 誤差 1.59e-6（容許 0.001）| 實際層：WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+[page] ✔ 通過 JS n-body N=4096（x 加速度） | CPU 230.70 ms | GPU 6.00 ms | 倍數 CPU÷GPU 38.45 | 誤差 3.04e-6（容許 0.001）| 實際層：WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+[page] ✔ 通過 JS cudaweb 矩陣乘 256 | CPU 56.90 ms | GPU 31.60 ms | 倍數 CPU÷GPU 1.80 | 誤差 0.00e+0（容許 0.001）| 實際層：cudaweb（層級 T1）
+[page] 
+== 交叉點掃描（JS，2^16..2^24；倍數 > 1 表示 GPU 較快）==
+[page] 2^16 (65536)  向量加法 CPU 0.80 / GPU 12.30 ms（倍數 0.07）  歸約 CPU 0.40 / GPU 24.70 ms（倍數 0.02）
+[page] 2^17 (131072)  向量加法 CPU 1.00 / GPU 5.40 ms（倍數 0.19）  歸約 CPU 0.50 / GPU 11.20 ms（倍數 0.04）
+[page] 2^18 (262144)  向量加法 CPU 1.50 / GPU 5.90 ms（倍數 0.25）  歸約 CPU 1.40 / GPU 51.10 ms（倍數 0.03）
+[page] 2^19 (524288)  向量加法 CPU 2.30 / GPU 7.50 ms（倍數 0.31）  歸約 CPU 0.80 / GPU 4.30 ms（倍數 0.19）
+[page] 2^20 (1048576)  向量加法 CPU 4.80 / GPU 10.80 ms（倍數 0.44）  歸約 CPU 1.60 / GPU 9.80 ms（倍數 0.16）
+[page] 2^21 (2097152)  向量加法 CPU 9.90 / GPU 20.40 ms（倍數 0.49）  歸約 CPU 3.30 / GPU 13.40 ms（倍數 0.25）
+[page] 2^22 (4194304)  向量加法 CPU 19.60 / GPU 43.30 ms（倍數 0.45）  歸約 CPU 6.60 / GPU 71.00 ms（倍數 0.09）
+[page] 2^23 (8388608)  向量加法 CPU 38.20 / GPU 80.40 ms（倍數 0.48）  歸約 CPU 12.90 / GPU 17.00 ms（倍數 0.76）
+[page] 2^24 (16777216)  向量加法 CPU 75.80 / GPU 160.70 ms（倍數 0.47）  歸約 CPU 26.70 / GPU 28.70 ms（倍數 0.93）
+[page] 向量加法門檻：本機在掃描範圍內 GPU 都不較快
+[page] 歸約門檻：本機在掃描範圍內 GPU 都不較快
+[page] 
+== Python（Pyodide）：numba／cupy 範例與量測 ==
+[page] Loading numpy
+[page] Loaded numpy
+[page] 探測：{"hasWebGPU": true, "hasAdapter": true, "deviceReady": true, "adapter": "", "probeReason": "", "f64Mode": "auto"}
+[page] [fa-bridge] CUDA 相容層：目前使用 WebGPU（T1，numba 核心已編譯成 WGSL）（numba 核心已在 WebGPU 執行）
+[page] ✔ 通過 Python 範例 vadd_numba.py（1107 ms，實際層：WebGPU（T1，numba 核心已編譯成 WGSL））
+[page]     c[:5] = [0.0, 3.0, 6.0, 9.0, 12.0]  c[-1] = 196605.0
+    全部正確
+[page] ✔ 通過 Python 範例 reduce_numba.py（57 ms，實際層：WebGPU（T1，numba 核心已編譯成 WGSL））
+[page]     總和 = 32768.0  應為 = 32768.0
+    全部正確
+[page] [fa-bridge] float64 核心以雙 float32（約 48 位元有效精度）在 WebGPU 執行（cudaCompatFloat64=auto）
+[page] [fa-bridge] float64 核心以雙 float32（約 48 位元有效精度）在 WebGPU 執行（cudaCompatFloat64=auto）
+[page] [fa-bridge] float64 核心以雙 float32（約 48 位元有效精度）在 WebGPU 執行（cudaCompatFloat64=auto）
+[page] ✔ 通過 Python 範例 nbody_numba.py（1281 ms，實際層：WebGPU（T1，numba 核心已編譯成 WGSL））
+[page]     step 0: 568.50 ms
+    step 1: 314.70 ms
+    step 2: 311.90 ms
+    與 CPU 參考的最大誤差 = 6.350475700855895e-14
+[page] ✔ 通過 Python 範例 matmul_cupy.py（177 ms，實際層：cudaweb）
+[page]     16x16 最大誤差 = 0.00e+00 （正確）
+    128x128 最大誤差 = 0.00e+00 （正確）
+[page] ✔ 通過 Python vadd N=2^20 N=1048576 | CPU 1.30 ms | GPU 1159.80 ms | 倍數 CPU÷GPU 0.00 | 誤差 0.00e+0（容許 0）| 實際層：WebGPU（T1，numba 核心已編譯成 WGSL）
+[page] ✔ 通過 Python reduce N=2^20 N=1048576 | CPU 1.90 ms | GPU 108.80 ms | 倍數 CPU÷GPU 0.02 | 誤差 0.00e+0（容許 0.001）| 實際層：WebGPU（T1，numba 核心已編譯成 WGSL）
+[page] ✔ 通過 Python n-body N=1024 N=1024 | CPU 148.00 ms | GPU 9.80 ms | 倍數 CPU÷GPU 15.10 | 誤差 3.47e-4（容許 0.01）| 實際層：WebGPU（T1，numba 核心已編譯成 WGSL）
+[page] ✔ 通過 Python cupy matmul N=128 | CPU 2.40 ms | GPU 96.20 ms | 倍數 CPU÷GPU 0.02 | 誤差 0.00e+0（容許 0.01）| 實際層：cudaweb
+[page] ✔ 通過 Python cupy matmul N=256 | CPU 22.40 ms | GPU 344.50 ms | 倍數 CPU÷GPU 0.07 | 誤差 0.00e+0（容許 0.01）| 實際層：cudaweb
+[page] 
+== 摘要（可複製）==
+js-gpgpu 驗證結果（2026-11-29T11:01:57）
+瀏覽器：Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.78 Electron/44.4.0 Safari/537.36
+GPU：WebGPU（轉接器：nvidia）
+項目 | 通過 | CPU ms | GPU ms | 倍數 | 誤差 | 容許 | 實際層
+向量加法 N=2^20 | 通過 | 5.10 | 12.70 | 0.40 | 0.00e+0 | 0 | WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+歸約 N=2^20（每工作項 256） | 通過 | 1.60 | 3.90 | 0.41 | 0.00e+0 | 0.000001 | WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+矩陣乘 512×512×512 | 通過 | 577.50 | 219.50 | 2.63 | 0.00e+0 | 0.001 | WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+n-body N=1024（x 加速度） | 通過 | 14.30 | 3.90 | 3.67 | 1.59e-6 | 0.001 | WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+n-body N=4096（x 加速度） | 通過 | 230.70 | 6.00 | 38.45 | 3.04e-6 | 0.001 | WebGPU（OpenCL C 經 KIR 轉成 WGSL）
+cudaweb 矩陣乘 256 | 通過 | 56.90 | 31.60 | 1.80 | 0.00e+0 | 0.001 | cudaweb（層級 T1）
+vadd N=2^20 N=1048576 | 通過 | 1.30 | 1159.80 | 0.00 | 0.00e+0 | 0 | WebGPU（T1，numba 核心已編譯成 WGSL）
+reduce N=2^20 N=1048576 | 通過 | 1.90 | 108.80 | 0.02 | 0.00e+0 | 0.001 | WebGPU（T1，numba 核心已編譯成 WGSL）
+n-body N=1024 N=1024 | 通過 | 148.00 | 9.80 | 15.10 | 3.47e-4 | 0.01 | WebGPU（T1，numba 核心已編譯成 WGSL）
+cupy matmul N=128 | 通過 | 2.40 | 96.20 | 0.02 | 0.00e+0 | 0.01 | cudaweb
+cupy matmul N=256 | 通過 | 22.40 | 344.50 | 0.07 | 0.00e+0 | 0.01 | cudaweb
+交叉點：向量加法 無；歸約 無
+Python 範例 vadd_numba.py | 通過 | Python 範例 | WebGPU（T1，numba 核心已編譯成 WGSL）
+Python 範例 reduce_numba.py | 通過 | Python 範例 | WebGPU（T1，numba 核心已編譯成 WGSL）
+Python 範例 nbody_numba.py | 通過 | Python 範例 | WebGPU（T1，numba 核心已編譯成 WGSL）
+Python 範例 matmul_cupy.py | 通過 | Python 範例 | cudaweb
+通過 11 / 11 項量測；範例 4 / 4；整體：全部通過
+總耗時 22 秒
+[page] EX-DONE
+[screenshot] E:/Temp/claude/1845096e089295dd/651fa70e-429e-4cda-9fd8-56b3c1280b68/scratchpad/verify-run.png
+electron exit=0
+DONE

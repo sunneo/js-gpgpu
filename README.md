@@ -4,6 +4,33 @@
 
 下面的「你會寫 CUDA，就這樣寫」列出現在能用的寫法、每種寫法怎麼跑、以及實測結果；沒有實測或不支援的，明確寫在表格裡。
 
+## 驗證你的環境
+
+1. 取得程式：`git clone https://github.com/sunneo/js-gpgpu.git`，然後進入資料夾。
+2. 在資料夾裡起一個靜態伺服器（任何靜態伺服器都可以；這裡用 Python 內建的）：
+   ```powershell
+   python -m http.server 8081
+   ```
+3. 用支援 WebGPU 的瀏覽器（Chrome、Edge）開啟：`http://127.0.0.1:8081/examples/verify/verify.html`
+4. 等它跑完（Python 部分首次要從 CDN 載入 Pyodide 與 numpy，約 4 秒，之後量測會花數分鐘）。最下方的文字框是可複製的結果摘要。
+
+預期輸出的形狀（數字會依機器不同）：
+
+```
+✔ 通過 JS 向量加法 N=2^20 | CPU 5.10 ms | GPU 12.70 ms | 倍數 CPU÷GPU 0.40 | 誤差 0.00e+0（容許 0）| 實際層：WebGPU（…）
+…
+✔ 通過 Python 範例 vadd_numba.py（…）
+    全部正確
+…
+通過 11 / 11 項量測；範例 4 / 4；整體：全部通過
+```
+
+怎麼讀這個結果：
+
+- **「通過」只代表正確性**：誤差在容許值內，而且實際執行層是 WebGPU 或 cudaweb。它不代表 GPU 比 CPU 快。速度看「倍數」欄。
+- **沒有 GPU 時**，頁面會印出「沒有 GPU（…）」，「GPU」欄實際是 JS 參考驅動，不是 GPU；WebGPU 相關的項目會標成失敗，這是預期的。
+- 在我們自己的紀錄裡，矩陣乘與 n-body 的 GPU 比 CPU 快，向量加法與歸約在掃描範圍（2^16 到 2^24）內沒有比 CPU 快。完整數字與紀錄見 `docs/VERIFY.acceptance-2026-11-29.md`。
+
 ## 你會寫 CUDA，就這樣寫
 
 ### 第一個範例（瀏覽器，看到加速倍數）
