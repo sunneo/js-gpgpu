@@ -8,7 +8,7 @@ const { spawnSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
-const SKIP = new Set(['.git', 'node_modules', 'examples', 'extensions', 'tests']);
+const SKIP = new Set(['.git', 'node_modules', 'examples', 'tests']);
 
 function walk(dir, out) {
   for (const f of fs.readdirSync(dir)) {
