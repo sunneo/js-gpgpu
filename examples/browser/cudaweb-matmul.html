@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>js-gpgpu：cudaweb 範例（矩陣乘）</title></head>
+<body>
+<h3>cudaweb runtime → 瀏覽器（WebGPU 優先，否則 CPU 參考）</h3>
+<pre id="out">執行中…</pre>
+<script>
+// 注意：這頁要用本機伺服器開（file:// 無法 fetch），在 js-gpgpu 根目錄執行：python -m http.server 8080
+// 然後開 http://localhost:8080/examples/browser/cudaweb-matmul.html
+// 下面的小型 require 會先抓齊 ops/、core/、cudaweb/ 的相對 require 閉包，再同步執行（CommonJS 語意）。
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += '\n' + s; console.log(s); };
+const resolvePath = (base, rel) => {
+  const parts = base.split('/'); parts.pop();
+  for (const p of rel.split('/')) { if (p === '..') parts.pop(); else if (p && p !== '.') parts.push(p); }
+  return parts.join('/');
+};
+async function fetchClosure(path, files) {
+  if (files[path]) return;
+  const src = await (await fetch('../../' + path)).text(); files[path] = src;
+  for (const m of src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) if (m[1].startsWith('.')) await fetchClosure(resolvePath(path, m[1]), files);
+}
+function runModule(path, files, cache) {
+  if (cache[path]) return cache[path].exports;
+  const mod = { exports: {} }; cache[path] = mod;
+  const req = (rel) => runModule(resolvePath(path, rel), files, cache);
+  new Function('require', 'module', 'exports', files[path])(req, mod, mod.exports);
+  return mod.exports;
+}
+
+(async () => {
+  out.textContent = '';
+  const files = {};
+  await fetchClosure('cudaweb/cudaweb_runtime.js', files);
+  await fetchClosure('ops/mm_ops.js', files);
+  await fetchClosure('ops/nn_ops.js', files);
+  const cache = {};
+  const nn = runModule('ops/nn_ops.js', files, cache);
+  const mm = runModule('ops/mm_ops.js', files, cache);
+  const CW = runModule('cudaweb/cudaweb_runtime.js', files, cache);
+  log('webgpu 可用：' + !!navigator.gpu);
+
+  const rt = CW.createRuntime({ nn, mm, navigator });
+  // 16×16×16 矩陣乘，與 JS 參考值比對。
+  const M = 16, K = 16, N = 16;
+  const A = Array.from({ length: M * K }, (_, i) => ((i * 7) % 13) - 6);
+  const B = Array.from({ length: K * N }, (_, i) => ((i * 5) % 11) - 5);
+  const r = await rt.matmul(A, B, M, K, N);
+  let bad = 0;
+  for (let i = 0; i < M; i++) for (let j = 0; j < N; j++) {
+    let s = 0; for (let k = 0; k < K; k++) s += A[i * K + k] * B[k * N + j];
+    if (Math.abs(r.result[i * N + j] - s) > 1e-3) bad++;
+  }
+  log('矩陣乘 ' + M + '×' + K + '×' + N + '：C[0]=' + r.result[0] + '、C[255]=' + r.result[255] + '，層級 ' + r.info.layer + '，不符 ' + bad + ' 筆（0 表示全部正確）');
+  log(bad === 0 ? '結果：通過' : '結果：有不符');
+  log('EX-DONE');
+})().catch((e) => { log('失敗：' + (e && (e.message || e))); log('EX-DONE'); });
+</script>
+</body></html>

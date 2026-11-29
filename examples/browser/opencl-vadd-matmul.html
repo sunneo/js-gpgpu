@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>js-gpgpu：OpenCL 範例（向量加法＋矩陣乘）</title></head>
+<body>
+<h3>OpenCL C 核心 → 瀏覽器執行（cl_* 載入器）</h3>
+<pre id="out">執行中…</pre>
+<script src="../../core/kir.js"></script>
+<script src="../../opencl/cl_front.js"></script>
+<script src="../../opencl/cl_icd.js"></script>
+<script src="../../core/kir_gen.js"></script>
+<script src="../../core/kir_webgpu.js"></script>
+<script>
+// 核心：OpenCL C 子集（每個工作項一列），用 cl_* 標準流程呼叫。
+const VADD = '__kernel void vadd(__global const float* a, __global const float* b, __global float* c) { int i = get_global_id(0); c[i] = a[i] + b[i]; }';
+const MM = '__kernel void mm(__global const float* A, __global const float* B, __global float* C, int K, int N) {' +
+  ' int i = get_global_id(0); for (int j = 0; j < N; j++) { float acc = 0.0; for (int k = 0; k < K; k++) { acc = acc + A[i*K+k] * B[k*N+j]; } C[i*N+j] = acc; } }';
+const out = document.getElementById('out');
+const log = (s) => { out.textContent += '\n' + s; console.log(s); };
+const f32 = (a) => new Uint8Array(new Float32Array(a).buffer);
+const asF = (u8) => new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength >> 2);
+
+(async () => {
+  out.textContent = '';
+  // 1. 選後端：有 WebGPU 且 JSPI 就用 GPU，否則退回 JS 參考驅動（仍是同一份程式）。
+  let dev = null, kind = 'js', why = '';
+  try {
+    if (!navigator.gpu || typeof WebAssembly.Suspending !== 'function') throw new Error('沒有 WebGPU 或 JSPI');
+    const ad = await navigator.gpu.requestAdapter(); if (!ad) throw new Error('requestAdapter 回傳 null');
+    dev = FaKirWebGPU.createDevice(await ad.requestDevice(), { wg: 64 }); kind = 'webgpu';
+  } catch (e) { why = String(e.message || e); }
+  log('後端：' + kind + (why ? '（退回原因：' + why + '）' : ''));
+
+  // 2. 建立 OpenCL 環境（cl_* 標準流程）。
+  const L = FaClIcd.createLoader();
+  L.registerDriver(FaClIcd.makeKirDriver({ mods: { FaClFront, FaKir }, device: dev || undefined, kind, name: 'fa-' + kind }));
+  const plat = L.platforms()[0], cd = L.devices(plat)[0], ctx = L.createContext([cd]), q = L.createQueue(ctx, cd);
+
+  // 3. 向量加法 N=1000，比對參考值。
+  const N = 1000, a = new Float32Array(N).map((_, i) => i), b = new Float32Array(N).map((_, i) => 2 * i);
+  const bA = L.createBuffer(ctx, {}, N * 4, new Uint8Array(a.buffer)), bB = L.createBuffer(ctx, {}, N * 4, new Uint8Array(b.buffer)), bC = L.createBuffer(ctx, {}, N * 4);
+  const kv = L.createKernel(L.build(L.createProgram(ctx, VADD)), 'vadd');
+  L.setArg(kv, 0, bA); L.setArg(kv, 1, bB); L.setArg(kv, 2, bC);
+  await L.enqueueNDRange(q, kv, [N]);
+  const c = asF((await L.enqueueRead(q, bC)).data);
+  let bad = 0; for (let i = 0; i < N; i++) if (Math.abs(c[i] - (a[i] + b[i])) > 1e-5) bad++;
+  log('向量加法 N=' + N + '：c[0]=' + c[0] + '、c[999]=' + c[999] + '（應為 2997）、不符 ' + bad + ' 筆');
+
+  // 4. 矩陣乘 16×16×16，比對參考值。
+  const M = 16, Kd = 16, Nd = 16;
+  const ma = new Float32Array(M * Kd).map((_, i) => ((i * 7) % 13) - 6), mb = new Float32Array(Kd * Nd).map((_, i) => ((i * 5) % 11) - 5);
+  const mA = L.createBuffer(ctx, {}, M * Kd * 4, new Uint8Array(ma.buffer)), mB = L.createBuffer(ctx, {}, Kd * Nd * 4, new Uint8Array(mb.buffer)), mC = L.createBuffer(ctx, {}, M * Nd * 4);
+  const km = L.createKernel(L.build(L.createProgram(ctx, MM)), 'mm');
+  L.setArg(km, 0, mA); L.setArg(km, 1, mB); L.setArg(km, 2, mC); L.setArg(km, 3, Kd); L.setArg(km, 4, Nd);
+  await L.enqueueNDRange(q, km, [M]);
+  const r = asF((await L.enqueueRead(q, mC)).data);
+  let badM = 0;
+  for (let i = 0; i < M; i++) for (let j = 0; j < Nd; j++) { let s = 0; for (let k = 0; k < Kd; k++) s += ma[i*Kd+k] * mb[k*Nd+j]; if (Math.abs(r[i*Nd+j] - s) > 1e-3) badM++; }
+  log('矩陣乘 16×16×16：C[0]=' + r[0] + '、C[255]=' + r[255] + '，不符 ' + badM + ' 筆（0 表示全部正確）');
+  log(bad === 0 && badM === 0 ? '結果：通過' : '結果：有不符');
+  log('EX-DONE');
+})().catch((e) => { log('失敗：' + (e && (e.message || e))); log('EX-DONE'); });
+</script>
+</body></html>

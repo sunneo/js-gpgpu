@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body><pre id="out"></pre>
+<!-- 最小版（複製即用）：把 js-gpgpu 的 core/、opencl/ 放在這頁的 ../../ 下，用本機伺服器或直接 file:// 開。 -->
+<script src="../../core/kir.js"></script>
+<script src="../../opencl/cl_front.js"></script>
+<script src="../../opencl/cl_icd.js"></script>
+<script src="../../core/kir_gen.js"></script>
+<script src="../../core/kir_webgpu.js"></script>
+<script>
+(async () => {
+  const log = (s) => { document.getElementById('out').textContent += s + '\n'; };
+  const KERNEL = '__kernel void vadd(__global const float* a, __global const float* b, __global float* c) { int i = get_global_id(0); c[i] = a[i] + b[i]; }';
+  // 有 WebGPU 就用 GPU，否則退回 JS 參考驅動。
+  let dev, kind = 'js';
+  try { dev = FaKirWebGPU.createDevice(await (await navigator.gpu.requestAdapter()).requestDevice(), { wg: 64 }); kind = 'webgpu'; } catch (e) { /* 退回 js */ }
+  const L = FaClIcd.createLoader();
+  L.registerDriver(FaClIcd.makeKirDriver({ mods: { FaClFront, FaKir }, device: dev, kind, name: 'fa-' + kind }));
+  const plat = L.platforms()[0], cd = L.devices(plat)[0], ctx = L.createContext([cd]), q = L.createQueue(ctx, cd);
+  const N = 8, a = new Float32Array(N).map((_, i) => i), b = new Float32Array(N).map((_, i) => 10 * i);
+  const bufA = L.createBuffer(ctx, {}, N * 4, new Uint8Array(a.buffer));
+  const bufB = L.createBuffer(ctx, {}, N * 4, new Uint8Array(b.buffer));
+  const bufC = L.createBuffer(ctx, {}, N * 4);
+  const k = L.createKernel(L.build(L.createProgram(ctx, KERNEL)), 'vadd');
+  L.setArg(k, 0, bufA); L.setArg(k, 1, bufB); L.setArg(k, 2, bufC);
+  await L.enqueueNDRange(q, k, [N]);
+  const d = (await L.enqueueRead(q, bufC)).data;
+  const c = new Float32Array(d.buffer, d.byteOffset, N);
+  log('backend=' + kind + '  c=' + Array.from(c).join(', ') + '  （應為 0, 11, 22, ... 77）');
+})();
+</script></body></html>

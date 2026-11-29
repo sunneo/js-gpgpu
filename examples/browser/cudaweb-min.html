@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body><pre id="out"></pre>
+<script>
+// 最小版（複製即用）：需本機伺服器，在 js-gpgpu 根目錄執行 python -m http.server 8080，
+// 然後開 http://localhost:8080/examples/browser/cudaweb-min.html
+(async () => {
+  const log = (s) => { document.getElementById('out').textContent += s + '\n'; };
+  const resolvePath = (base, rel) => { const p = base.split('/'); p.pop(); for (const x of rel.split('/')) { if (x === '..') p.pop(); else if (x && x !== '.') p.push(x); } return p.join('/'); };
+  const files = {};
+  const fetchClosure = async (path) => { if (files[path]) return; const s = await (await fetch('../../' + path)).text(); files[path] = s; for (const m of s.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) if (m[1].startsWith('.')) await fetchClosure(resolvePath(path, m[1])); };
+  const cache = {};
+  const run = (path) => { if (cache[path]) return cache[path].exports; const mod = { exports: {} }; cache[path] = mod; new Function('require', 'module', 'exports', files[path])((r) => run(resolvePath(path, r)), mod, mod.exports); return mod.exports; };
+  await fetchClosure('cudaweb/cudaweb_runtime.js'); await fetchClosure('ops/mm_ops.js'); await fetchClosure('ops/nn_ops.js');
+  const rt = run('cudaweb/cudaweb_runtime.js').createRuntime({ nn: run('ops/nn_ops.js'), mm: run('ops/mm_ops.js'), navigator });
+  const M = 2, K = 3, N = 2;
+  const A = [1, 2, 3, 4, 5, 6], B = [7, 8, 9, 10, 11, 12];
+  const r = await rt.matmul(A, B, M, K, N);
+  log('C = ' + Array.from(r.result).join(', ') + '  layer=' + r.info.layer + '  （應為 58, 64, 139, 154）');
+})().catch((e) => { document.getElementById('out').textContent += 'error: ' + (e && e.message || e); });
+</script></body></html>
