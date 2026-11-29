@@ -29,7 +29,6 @@
 `extensions/` 放與 gpgpu 相關、但不屬於核心的延伸環境（獨立資料夾，之後有需要再切出）：
 
 - `extensions/qwen3/`：Qwen3 相關（授權待查證，見 THIRD-PARTY-NOTICES.md）。
-- `extensions/busybox/`：busybox（wasm 版）相關（GPL-2.0，見 THIRD-PARTY-NOTICES.md）。
 
 ## 授權
 

@@ -7,7 +7,6 @@
 | 元件 | 位置 | 授權 | 狀態 |
 |---|---|---|---|
 | Qwen3（模型與相關程式） | `extensions/qwen3/` | **未查證，待補** | 本 repo 尚未查證 Qwen3 的授權條款，不在此填寫未驗證的授權名稱 |
-| busybox（wasm 版） | `extensions/busybox/` | GPL-2.0（FloatingAssistant repo 的 THIRD-PARTY-NOTICES 整理時的了解；**本 repo 尚未核對原始來源**） | 未搬入 |
 
 ## 其他
 
