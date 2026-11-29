@@ -1,83 +1,84 @@
 # js-gpgpu
 
-瀏覽器與桌面端的 GPU 通用運算層。
+**我拿到這個，我可以得到 GPU 加速，我知道我怎麼寫 CUDA 就可以在這套上面取到好處。**
 
-**狀態**：程式已搬入本 repo（core、ops、opencl、cudaweb、platform）。`examples/browser/` 的範例已在 Electron 真瀏覽器實跑（見「怎麼用」）。
+下面的「你會寫 CUDA，就這樣寫」列出現在能用的寫法、每種寫法怎麼跑、以及實測結果；沒有實測或不支援的，明確寫在表格裡。
 
-## 範圍
+## 你會寫 CUDA，就這樣寫
 
-- 基礎層（core）：WebGPU 裝置、管線、緩衝區池、核函式選擇與競速、KIR。
-- 運算層（ops）：矩陣乘、卷積、注意力、正規化、融合運算、CPU 分流。
-- 前端：OpenCL（經 KIR）、cudaweb。
-- 平台轉接（platform）：瀏覽器與 Node 的 GPU 取得方式集中在這裡。
-- 不含訓練程式（訓練屬於 js-offline-training-studio）。
+### 第一個範例（瀏覽器，看到加速倍數）
 
-## 支援的後端
-
-| 後端 | 來源 | 驗證狀態 |
-|---|---|---|
-| WebGPU | core、ops | 已在 Electron 實跑（經 cudaweb 與 OpenCL 範例） |
-| WebGL2 | core（KIR） | 未驗證 |
-| OpenCL | opencl（經 KIR） | 已在 Electron 實跑（WebGPU 路徑） |
-| cudaweb | cudaweb | 已在 Electron 實跑（矩陣乘，層級 T1） |
-| CPU | ops（cpu_gemm、cpu_share） | 未在本 repo 驗證 |
-
-各後端更完整的設計與歷次實測，以 FloatingAssistant repo 的設計文件為準（`DESIGN.gpgpu.md`、`DESIGN.webgpu-cuda.md`、`DESIGN.pyopencl.md`）。
-
-## 怎麼用
-
-範例都在 `examples/browser/`，每個都是單一 HTML，複製即用：
-
-| 檔案 | 內容 | 開法 |
-|---|---|---|
-| `opencl-min.html` | 最小版：OpenCL C 向量加法（約 30 行） | 直接以瀏覽器開（file://） |
-| `opencl-vadd-matmul.html` | OpenCL：向量加法（N=1000）與 16×16×16 矩陣乘，印出數值並比對參考值 | 直接開（file://） |
-| `cudaweb-min.html` | 最小版：cudaweb 矩陣乘（2×3×2） | 需本機伺服器（見下） |
-| `cudaweb-matmul.html` | cudaweb：16×16×16 矩陣乘，印出數值並比對參考值 | 需本機伺服器（見下） |
-
-cudaweb 範例用 `fetch` 讀取模組，`file://` 不行，要在本 repo 根目錄啟動伺服器：
+檔案：`examples/browser/gpu-vs-cpu-bench.html`。它用 OpenCL C 核心跑向量加法、歸約、矩陣乘、n-body，以及 cudaweb 矩陣乘，每項同時跑 GPU 與 CPU，印出耗時、倍數與誤差。
 
 ```powershell
+git clone https://github.com/sunneo/js-gpgpu.git
+cd js-gpgpu
 python -m http.server 8080
 ```
 
-再開 `http://localhost:8080/examples/browser/cudaweb-matmul.html`。OpenCL 範例不需要伺服器。
+然後用支援 WebGPU 的瀏覽器開 `http://localhost:8080/examples/browser/gpu-vs-cpu-bench.html`。（目前只在 Electron 44 實跑過；Chrome、Edge 未實測。）
 
-**實測**（2026-11-29，Electron 44，本機 GPU NVIDIA GeForce GT 720，WebGPU 可用）：
-- `opencl-vadd-matmul.html`：後端 webgpu，向量加法不符 0 筆，矩陣乘不符 0 筆，結果「通過」。
-- `opencl-min.html`：後端 webgpu，輸出 `0, 11, 22, 33, 44, 55, 66, 77`。
-- `cudaweb-matmul.html`：WebGPU 可用，層級 T1，矩陣乘不符 0 筆，結果「通過」。
-- `cudaweb-min.html`：輸出 `58, 64, 139, 154`，層級 T1。
-- 未驗證：GT 720 以外的 GPU；OpenCL 範例的 JS 參考驅動退路（這次 WebGPU 可用，沒有觸發）。
-- cudaweb 的 runtime 目前只公開矩陣乘（`rt.matmul`），沒有向量加法，所以 cudaweb 範例只有矩陣乘。
+實測數字與機器見 [docs/BENCH.gpu-vs-cpu.2026-11-29.md](docs/BENCH.gpu-vs-cpu.2026-11-29.md)。
 
-## CUDA 風格（numba／cupy）怎麼用
+### 寫法對照
 
-Python 前端在 `python/`（`fa_gpu.py` 相容層、`numba/`、`cupy/`、`pycuda/`、`torch/` 墊片、`pyopencl_backend/`、`cudaweb.py`）。搬移盤點與留在 FloatingAssistant 的檔案見 [docs/INVENTORY.python-gpgpu.md](docs/INVENTORY.python-gpgpu.md)。
+| 你寫的 | 怎麼跑 | 狀態（有證據才標「能跑」） | 證據 |
+|---|---|---|---|
+| numba `@cuda.jit` 核心，`cuda.grid(1)`、`to_device`、`device_array`、`kernel[blocks, threads](...)`、`copy_to_host` | `python/numba/`（墊片；真 numba 存在時會優先用真的） | **能跑，但這台機器上是 CPU 執行**（墊片回報沒有 GPU 可用） | `examples/python/cuda-style/vadd_numba.py`：全部正確 |
+| `threadIdx`、`blockIdx`、`blockDim` | 同上 | 能跑（CPU 執行） | `reduce_numba.py` 使用 `threadIdx.x`、`blockIdx.x` |
+| 共用記憶體 `cuda.shared.array` | 同上 | 能跑（CPU 執行） | `reduce_numba.py`：總和 32768.0 與參考相同 |
+| 同步 `cuda.syncthreads()` | 同上 | 能跑（CPU 執行） | `reduce_numba.py` |
+| n-body（每粒子對所有粒子） | 同上 | 能跑（CPU 執行） | `nbody_numba.py`：誤差 2.2e-16，每步約 160–187 ms |
+| 原子操作 `cuda.atomic.add` | 同上 | **未實測** | 墊片有 `_Atomic`，沒有跑過 |
+| cupy 風格陣列運算（`cupy.asarray`、`@`、`cupy.asnumpy`） | `python/cupy/`（墊片，底層 numpy） | 能跑（CPU 執行） | `matmul_cupy.py`：誤差 0 |
+| OpenCL C 核心（`__kernel`、`get_global_id`，經 `cl_*` 載入器） | `opencl/`（KIR → WebGPU） | **能跑，在 GPU 上**（有實測） | `examples/browser/gpu-vs-cpu-bench.html` |
+| 直接 JS 呼叫 cudaweb（`rt.matmul`） | `cudaweb/`（WebGPU） | **能跑，在 GPU 上**（有實測，層級 T1） | `examples/browser/cudaweb-matmul.html` 與 bench 頁 |
+| CUDA C 原始碼（`.cu`、`nvcc` 語法） | — | **目前沒有**（未來擴充，見下） | — |
+| Pyodide／網頁版的 numba、cupy | `python/fa_gpu.py` 的 Pyodide 分支需要 `_fa_gpu` 宿主 | **未驗證**：本機沒有 Pyodide，`_fa_gpu` 宿主目前在 FloatingAssistant 端 | — |
 
-範例在 `examples/python/cuda-style/`，每個都能直接執行（會自動把 `python/` 放進路徑）：
+明確不支援、或已知會失敗的，目前沒有列出逐條的錯誤訊息清單（未實測）；遇到墊片不認得的語法，請以本表為準，把它當作「未驗證」。
 
-| 檔案 | 內容 |
-|---|---|
-| `vadd_numba.py` | numba.cuda 向量加法（65536 個元素），與 numpy 比對 |
-| `reduce_numba.py` | 區塊歸約（共享記憶體＋`syncthreads`），總和與參考值比對 |
-| `nbody_numba.py` | n-body 速度更新（256 粒子，3 步），每步 ms，與 CPU 參考比對 |
-| `matmul_cupy.py` | cupy 風格矩陣乘（16 與 128），與 numpy 比對 |
+### 沒有 GPU 時的行為
 
-```powershell
-python examples/python/cuda-style/vadd_numba.py
-```
+- **Python（numba／cupy 墊片）**：墊片會輸出一行說明「這台機器沒有 GPU 可用，此核心在 CPU 執行，沒有用到 GPU」，然後在 CPU 執行。這行說明是實際看過的輸出（CPython 3.10，本機）。
+- **瀏覽器（OpenCL、cudaweb）**：`gpu-vs-cpu-bench.html` 會在開頭印出後端名稱；沒有 WebGPU 時印出「沒有 GPU，退回 JS 參考驅動，以下 GPU 欄其實不是 GPU」並說明原因。**這個分支沒有在本機實跑過**（本機有 WebGPU）。
 
-**實測**（2026-11-29，本機 CPython 3.10，沒有可用的 GPU 與真的 numba／cupy；`FA_GPU_FORCE_SHIM=1` 強制墊片）：
-- `vadd_numba.py`：全部正確（c[-1] = 196605）。墊片回報「沒有 GPU 可用」，改在 CPU 執行，**沒有用到 GPU**。
-- `reduce_numba.py`：總和 32768.0 與參考相同。同樣是 CPU 執行。
-- `nbody_numba.py`：每步約 160–187 ms（CPU 執行），與 CPU 參考的最大誤差 2.2e-16。
-- `matmul_cupy.py`：16 與 128 的誤差為 0。同樣是 CPU 執行。
-- 未驗證：GPU 執行（需要宿主提供 GPU 呼叫）、Pyodide／網頁版執行（本機沒有 Pyodide，且網頁版的 `_fa_gpu` 宿主目前在 FloatingAssistant 端）。
+## 實測（GPU 與 CPU）
 
-## 注入範例（node）
+機器：GPU NVIDIA GeForce GT 720，WebGPU 可用，Electron 44。完整表格與原始輸出在 [docs/BENCH.gpu-vs-cpu.2026-11-29.md](docs/BENCH.gpu-vs-cpu.2026-11-29.md)。
 
-尚未提供。
+| 項目 | CPU（ms） | GPU（ms） | 倍數 | 最大絕對誤差 |
+|---|---|---|---|---|
+| 向量加法 N=2^20 | 3.40 | 13.80 | 0.25（GPU 較慢） | 0 |
+| 歸約（分段加總）N=2^20 | 1.70 | 8.70 | 0.20（GPU 較慢） | 0 |
+| 矩陣乘 512×512×512 | 558.20 | 221.20 | 2.52 | 0 |
+| n-body 加速度 N=1024 | 14.20 | 4.90 | 2.90 | 6.7e-4 |
+| n-body 加速度 N=3072 | 129.30 | 5.00 | 25.86 | 3.3e-3 |
+| n-body 加速度 N=4096 | 230.40 | 5.90 | 39.05 | 5.3e-3 |
+| cudaweb 矩陣乘 256×256×256 | 57.30 | 30.70 | 1.87 | 0 |
+
+**誠實的結論**：加速要工作量夠大。n-body 與矩陣乘在這台機器上有明顯加速；小向量的加法與歸約比 CPU 慢。這個數字只來自一次計時，不是效能保證。
+
+## 範圍與目前能力
+
+- 基礎層（core）：WebGPU 裝置、管線、緩衝區池、核函式選擇與競速、KIR。
+- 運算層（ops）：矩陣乘、卷積、注意力、正規化、融合運算、CPU 分流。
+- 前端：OpenCL（經 KIR）、cudaweb、Python 墊片（numba、cupy、pycuda、torch）。
+- 平台轉接（platform）：瀏覽器與 Node 的 GPU 取得方式集中在這裡。
+- 不含訓練程式（訓練屬於 js-offline-training-studio）。
+
+## 未來擴充（目前沒有，不承諾時程）
+
+- CUDA C 原始碼寫法的前端（`.cu`）。目前沒有，使用者要的是「現有能力為準」，所以不列入現在的承諾。
+
+## 其他範例（較舊）
+
+- `examples/browser/opencl-min.html`：最小版 OpenCL 向量加法（約 30 行），直接以瀏覽器開。
+- `examples/browser/opencl-vadd-matmul.html`：OpenCL 向量加法與 16×16×16 矩陣乘，比對參考值。
+- `examples/browser/cudaweb-matmul.html`、`cudaweb-min.html`：cudaweb 矩陣乘，需要本機伺服器。
+- `examples/python/cuda-style/`：numba 與 cupy 風格範例（在本機為 CPU 執行，見上）。
+
+各後端更完整的設計與歷次實測，以 FloatingAssistant repo 的設計文件為準（`DESIGN.gpgpu.md`、`DESIGN.webgpu-cuda.md`、`DESIGN.pyopencl.md`，本 repo 的 `docs/` 有複本）。搬移盤點見 [docs/INVENTORY.python-gpgpu.md](docs/INVENTORY.python-gpgpu.md)。
 
 ## 授權
 
