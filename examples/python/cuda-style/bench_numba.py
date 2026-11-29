@@ -110,8 +110,19 @@ def bench_nbody(n):
     return {"bench": "nbody", "n": n, "gpu_ms": gms, "cpu_ms": cms, "err": float(np.abs(acc - ref).max()), "layer": layer_now()}
 
 
+def bench_matmul(n):
+    import cupy as cp
+    a = np.random.default_rng(1).standard_normal((n, n)).astype(np.float32)
+    b = np.random.default_rng(2).standard_normal((n, n)).astype(np.float32)
+    def gpu():
+        return cp.asnumpy(cp.asarray(a) @ cp.asarray(b))
+    gms, c = timed(gpu)
+    cms, ref = timed(lambda: a @ b, reps=3)
+    return {"bench": "matmul", "n": n, "gpu_ms": gms, "cpu_ms": cms, "err": float(np.abs(c - ref).max()), "layer": layer_now()}
+
+
 if __name__ == "__main__":
     kind = sys.argv[1]
-    fn = {"vadd": bench_vadd, "reduce": bench_reduce, "nbody": bench_nbody}[kind]
+    fn = {"vadd": bench_vadd, "reduce": bench_reduce, "nbody": bench_nbody, "matmul": bench_matmul}[kind]
     for v in sys.argv[2:]:
         print(json.dumps(fn(int(v))), flush=True)
