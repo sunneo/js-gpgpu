@@ -8,7 +8,9 @@
 | 版本 | `wasi-sh@0.11.0`（程式註解與 `floating-assistant.js` 的 `bashWasmJsBase` 皆釘在此版） |
 | 主要來源 | `https://cdn.jsdelivr.net/npm/wasi-sh@0.11.0/dist/busybox.wasm` |
 | 備份來源 | `https://raw.githubusercontent.com/sunneo/tw_stock_db/bash-wasm-backup/wasi-sh/dist/busybox.wasm`（`bashWasmBackupBase`） |
-| sha256 | **未取得**：本次未下載檔案（下載需經使用者同意）。需下載後計算並補進本檔 |
+| 大小 | 375,884 bytes |
+| sha256 | `195b770af8fad458de09144abd3cc3e688a9a83907ca90f7938a253253dfb9b3`（2026-11-29 使用者同意後下載計算；jsDelivr 與 GitHub 備份兩個來源的檔案雜湊相同） |
+| 載入驗證 | 檔頭為 wasm 魔數；**本機 Node 16 無法編譯**（用了較新的 wasm 功能：例外處理、多表），所以只在 Electron／Chromium 內載入才算數，尚未驗證 |
 | 載入程式碼 | `desktop-app/renderer/src/floating-assistant.js` 約第 139775 行（呼叫 `_fetchAssetBytesWithBackup`）；設定在第 78609–78610 行 |
 | 載入順序 | 匯入檔 → 快取（Cache API，key `fa-bash-wasm-v1`）→ jsDelivr → fastly.jsdelivr → unpkg → GitHub 備份 |
 
