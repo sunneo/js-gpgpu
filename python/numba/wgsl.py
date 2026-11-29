@@ -16,7 +16,11 @@ float64（Python 預設）的三種模式（由呼叫端選，對應設定 cudaC
 - dd：float64 陣列以「雙 float32」（hi + lo，約 48 位元有效精度）在 GPU 執行。只支援 + − × 與比較、min、max、abs、neg、float、int；
   除法、次方、math.* 尚未實作（丟 NotCompilable，附原因）。
 
-不支援（丟 NotCompilable，訊息帶行號與原因）：shared 記憶體與 syncthreads、f64 原子、try、lambda、推導式、遞迴、print 等。
+共享記憶體：cuda.shared.array(N, float32／int32) → var<workgroup>；cuda.syncthreads() → workgroupBarrier()（必須在所有執行緒都會走到的控制流程上）。
+cuda.threadIdx／blockIdx／blockDim 的 x、y；while；連鎖賦值（a = b = 0.0）；x if c else y（select）。
+1 維網格超過 65535 群組時自動改成二維派發（核心用 workgroup_id 拼回線性編號）。
+
+不支援（丟 NotCompilable，訊息帶行號與原因）：f64 原子、try、lambda、推導式、遞迴、print 等。
 
 注意：Python 的 // 與 WGSL 的整數除法對負數的取整不同（WGSL 向零取整）；核心的索引通常是非負數，所以結果一致。
 """
@@ -266,13 +270,31 @@ def _is_atomic_add(n):
         and _is_cuda_attr(n.func.value, "atomic")
 
 
+def _is_shared_array(n):
+    return isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "array" \
+        and _is_cuda_attr(n.func.value, "shared")
+
+
+def _is_syncthreads(n):
+    return isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "syncthreads" \
+        and isinstance(n.func.value, ast.Name) and n.func.value.id == "cuda"
+
+
+_SHARED_DT = {"float32": F32, "int32": I32}
+_MAX_DISPATCH = 65535   # WebGPU 每個維度的工作群組數上限
+_SHARED_BYTES = 16384   # WebGPU 預設 maxComputeWorkgroupStorageSize
+
+
 class _Gen(object):
-    def __init__(self, arrays, consts, threads, fmode):
+    def __init__(self, arrays, consts, threads, fmode, split=False):
         self.arrays = arrays
         self.consts = consts      # 參數名 → Python 純量
         self.threads = threads
         self.fmode = fmode        # 'f32' 或 'dd'：Python 浮點常數與浮點運算的表示
+        self.split = split        # 1 維網格超過 65535 群組：群組編號由 workgroup_id 拼成線性編號
         self.locals = {}
+        self.shared = {}          # 名稱 → (WGSL 名, 型別, 元素數)：cuda.shared.array
+        self.wg = []              # 模組層級的 var<workgroup> 宣告
         self.lines = []
         self.ind = 1
         self.used = []
@@ -379,12 +401,43 @@ class _Gen(object):
                 c, t = self.expr(v)
                 parts.append(self.boolean(v, c, t))
             return "(" + (" %s " % sym).join(parts) + ")", BOOL
+        if isinstance(n, ast.IfExp):
+            # 條件運算式：WGSL 的 select(假值, 真值, 條件)
+            cc, ct = self.expr(n.test)
+            cond = self.boolean(n.test, cc, ct)
+            a, at = self.expr(n.body)
+            b, bt = self.expr(n.orelse)
+            if at == BOOL and bt == BOOL:
+                return "select(%s, %s, %s)" % (b, a, cond), BOOL
+            if BOOL in (at, bt):
+                self.err(n, "條件運算式的兩邊型別不相容（布林與數值）")
+            if self.fmode == DD and (DD in (at, bt) or F32 in (at, bt)):
+                t = DD
+            elif F32 in (at, bt):
+                t = F32
+            else:
+                t = I32
+            return "select(%s, %s, %s)" % (self.coerce(n, b, bt, t), self.coerce(n, a, at, t), cond), t
         if isinstance(n, ast.Attribute):
             if isinstance(n.value, ast.Name) and n.value.id in self.arrays and n.attr == "size":
                 arr = self.arrays[n.value.id]
                 # 形狀是常數，不需要綁定陣列（綁了沒用到的綁定會讓管線布局對不上）
                 return "%di" % int(np.prod(arr.shape)), I32
-            self.err(n, "不支援的屬性 .%s（支援 arr.size、arr.shape[d]）" % n.attr)
+            # cuda.threadIdx／blockIdx／blockDim 的 x、y
+            if isinstance(n.value, ast.Attribute) \
+                    and isinstance(n.value.value, ast.Name) and n.value.value.id == "cuda" \
+                    and n.value.attr in ("threadIdx", "blockIdx", "blockDim") and n.attr in ("x", "y"):
+                k = 0 if n.attr == "x" else 1
+                if n.value.attr == "blockDim":
+                    return "%di" % self.threads[k], I32
+                if n.value.attr == "threadIdx":
+                    return "i32(lid.%s)" % n.attr, I32
+                if k == 1:
+                    return "i32(wid.y)", I32
+                if self.split:
+                    return "i32(wid.y * %du + wid.x)" % _MAX_DISPATCH, I32
+                return "i32(wid.x)", I32
+            self.err(n, "不支援的屬性 .%s（支援 arr.size、arr.shape[d]、cuda.threadIdx／blockIdx／blockDim 的 x、y）" % n.attr)
         if isinstance(n, ast.Subscript):
             v = n.value
             if isinstance(v, ast.Attribute) and v.attr == "shape" and isinstance(v.value, ast.Name) and v.value.id in self.arrays:
@@ -393,6 +446,12 @@ class _Gen(object):
                 if not 0 <= d < len(arr.shape):
                     self.err(n, "shape 維度 %d 超出範圍" % d)
                 return "%di" % arr.shape[d], I32
+            if isinstance(v, ast.Name) and v.id in self.shared:
+                wname, dt, cnt = self.shared[v.id]
+                nodes = self.index_nodes(n.slice)
+                if len(nodes) != 1:
+                    self.err(n, "共享陣列 %s 是一維，索引要只有一個" % v.id)
+                return "%s[%s]" % (wname, self.i32(nodes[0])), dt
             if isinstance(v, ast.Name) and v.id in self.arrays:
                 arr = self.arrays[v.id]
                 self.use(arr)
@@ -532,8 +591,15 @@ class _Gen(object):
     def stmt(self, s):
         if isinstance(s, ast.Assign):
             if len(s.targets) != 1:
-                self.err(s, "不支援多重賦值")
+                # 連鎖賦值（a = b = 0.0）：每個目標都是名稱時，依序賦同一個值
+                if all(isinstance(t, ast.Name) for t in s.targets) and not _is_shared_array(s.value):
+                    for t in s.targets:
+                        self.assign_name(s, t.id, s.value)
+                    return None
+                self.err(s, "不支援多重賦值（目標要全是名稱）")
             tgt = s.targets[0]
+            if _is_shared_array(s.value):
+                return self.shared_decl(s, tgt)
             if _is_grid_call(s.value):
                 return self.grid_assign(s, tgt)
             if isinstance(tgt, ast.Name):
@@ -558,6 +624,12 @@ class _Gen(object):
                 return None
             if _is_atomic_add(v):
                 return self.atomic_add(v)
+            if _is_syncthreads(v):
+                # 工作群組屏障：必須在所有執行緒都會走到的控制流程上（核心作者負責；WGSL 會檢查 uniformity）
+                if v.args:
+                    self.err(s, "cuda.syncthreads() 不接受參數")
+                self.emit("workgroupBarrier();")
+                return None
             self.err(s, "不支援這種陳述式（%s）" % type(v).__name__)
         if isinstance(s, ast.If):
             c, t = self.expr(s.test)
@@ -574,6 +646,16 @@ class _Gen(object):
             return None
         if isinstance(s, ast.For):
             return self.for_range(s)
+        if isinstance(s, ast.While):
+            if s.orelse:
+                self.err(s, "while 的 else 子句不支援")
+            c, t = self.expr(s.test)
+            self.emit("while (%s) {" % self.boolean(s.test, c, t))
+            self.ind += 1
+            self.stmts(s.body)
+            self.ind -= 1
+            self.emit("}")
+            return None
         if isinstance(s, ast.Return):
             if s.value is not None:
                 self.err(s, "核心不能回傳值")
@@ -613,11 +695,47 @@ class _Gen(object):
         for k, nm in enumerate(names):
             w = "v_" + nm.id
             self.locals[nm.id] = (w, I32)
-            self.emit("let %s: i32 = i32(gid.%s);" % (w, comps[k]))
+            if k == 0 and nd == 1 and self.split:
+                # 群組數超過單一維度上限：線性群組編號 × 每群組執行緒數 + 區域編號
+                src = "i32((wid.y * %du + wid.x) * %du + lid.x)" % (_MAX_DISPATCH, self.threads[0])
+            else:
+                src = "i32(gid.%s)" % comps[k]
+            self.emit("let %s: i32 = %s;" % (w, src))
+        return None
+
+    def shared_decl(self, s, tgt):
+        """tile = cuda.shared.array(N, float32)：模組層級的 var<workgroup>（同一工作群組的執行緒共用）。"""
+        if not isinstance(tgt, ast.Name):
+            self.err(s, "cuda.shared.array 的結果要接一個名稱")
+        call = s.value
+        if len(call.args) != 2:
+            self.err(s, "cuda.shared.array 要兩個參數：元素數與型別，例如 cuda.shared.array(256, float32)")
+        cnt = self.const_int(call.args[0])
+        dn = call.args[1]
+        dname = dn.id if isinstance(dn, ast.Name) else (dn.attr if isinstance(dn, ast.Attribute) else None)
+        dt = _SHARED_DT.get(dname)
+        if dt is None:
+            self.err(s, "cuda.shared.array 的型別第一批只支援 float32、int32")
+        if cnt <= 0 or cnt * 4 > _SHARED_BYTES:
+            self.err(s, "cuda.shared.array 的元素數 %d 超出 WebGPU 工作群組記憶體上限（%d 位元組）" % (cnt, _SHARED_BYTES))
+        if tgt.id in self.shared or tgt.id in self.locals:
+            self.err(s, "名稱 %s 已經定義過" % tgt.id)
+        wname = "s_" + tgt.id
+        self.shared[tgt.id] = (wname, dt, cnt)
+        self.wg.append("var<workgroup> %s: array<%s, %d>;" % (wname, _WTY[dt], cnt))
         return None
 
     def store(self, tgt, value):
         base = tgt.value
+        if isinstance(base, ast.Name) and base.id in self.shared:
+            wname, dt, cnt = self.shared[base.id]
+            nodes = self.index_nodes(tgt.slice)
+            if len(nodes) != 1:
+                self.err(tgt, "共享陣列 %s 是一維，索引要只有一個" % base.id)
+            ix = self.i32(nodes[0])
+            c, t = self.expr(value)
+            self.emit("%s[%s] = %s;" % (wname, ix, self.coerce(tgt, c, t, dt)))
+            return None
         if not (isinstance(base, ast.Name) and base.id in self.arrays):
             self.err(tgt, "只能寫入陣列元素")
         arr = self.arrays[base.id]
@@ -693,8 +811,12 @@ def compile_kernel(name, src, values, blocks, threads, mode="f32"):
         raise NotCompilable("三維的 blocks／threads 第一批尚未支援")
     if threads[0] * threads[1] > 256:
         raise NotCompilable("每個工作群組的執行緒數 %d 超過 WebGPU 預設上限 256" % (threads[0] * threads[1]))
-    if "syncthreads" in src or "shared" in src:
-        raise NotCompilable("核心用到 shared 記憶體或 cuda.syncthreads（需要工作群組共享記憶體與屏障，第一批尚未支援）")
+    # 1 維網格群組數超過 65535：改成 (65535, ceil(n/65535)) 的二維派發，核心用 wid 拼回線性編號
+    split = int(blocks[1]) == 1 and int(blocks[0]) > _MAX_DISPATCH
+    if split:
+        groups = (_MAX_DISPATCH, -(-int(blocks[0]) // _MAX_DISPATCH))
+    else:
+        groups = (int(blocks[0]), int(blocks[1]))
     try:
         tree = ast.parse(src)
     except SyntaxError as e:
@@ -728,7 +850,7 @@ def compile_kernel(name, src, values, blocks, threads, mode="f32"):
         else:
             raise NotCompilable("參數 %s 的型別 %s 不支援" % (p, type(v).__name__))
     _mark_atomics(fdef, arrays)
-    g = _Gen(arrays, consts, threads, fmode)
+    g = _Gen(arrays, consts, threads, fmode, split=split)
     g.stmts(fdef.body)
 
     decls, bindings = [], []
@@ -738,8 +860,11 @@ def compile_kernel(name, src, values, blocks, threads, mode="f32"):
         decls.append("@group(0) @binding(%d) var<storage, %s> %s: array<%s>;" % (k, acc, arr.w, elem))
         bindings.append({"param": arr.param, "wname": arr.w, "dtype": "i32" if arr.dtype == I32 else _BIND[arr.dtype],
                          "shape": list(arr.shape), "write": bool(arr.write), "atomic": bool(arr.atomic)})
-    head = "@compute @workgroup_size(%d, %d, 1)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {" % (threads[0], threads[1])
+    head = ("@compute @workgroup_size(%d, %d, 1)\n"
+            "fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, "
+            "@builtin(workgroup_id) wid: vec3<u32>) {") % (threads[0], threads[1])
     lib = (DD_LIB + "\n") if fmode == DD else ""
-    wgsl = "// 由 numba 核心轉譯（GPU 相容層）\n" + lib + "\n".join(decls) + "\n\n" + head + "\n" \
+    wg = ("\n".join(g.wg) + "\n") if g.wg else ""
+    wgsl = "// 由 numba 核心轉譯（GPU 相容層）\n" + lib + "\n".join(decls) + "\n" + wg + "\n" + head + "\n" \
         + "\n".join(g.lines) + ("\n" if g.lines else "") + "}\n"
-    return Plan(wgsl, bindings, (int(blocks[0]), int(blocks[1])), fmode)
+    return Plan(wgsl, bindings, groups, fmode)

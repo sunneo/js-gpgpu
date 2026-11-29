@@ -71,6 +71,7 @@ def layer_now():
 def bench_vadd(n):
     a = np.arange(n, dtype=np.float32); b = (2 * np.arange(n)).astype(np.float32)
     def gpu():
+        fa_gpu.STATS["layer"] = None
         d_a, d_b = cuda.to_device(a), cuda.to_device(b); d_c = cuda.device_array(n, dtype=np.float32)
         vadd[(n + 255) // 256, 256](d_a, d_b, d_c)
         return d_c.copy_to_host()
@@ -83,6 +84,7 @@ def bench_reduce(n):
     x = (np.arange(n, dtype=np.float32) % 7) * 0.25
     blocks = (n + 255) // 256
     def gpu():
+        fa_gpu.STATS["layer"] = None
         d_x = cuda.to_device(x); d_p = cuda.device_array(blocks, dtype=np.float32)
         block_sum[blocks, 256](d_x, d_p)
         return float(d_p.copy_to_host().sum())
@@ -95,6 +97,7 @@ def bench_nbody(n):
     rng = np.random.default_rng(0)
     pos = rng.standard_normal((n, 3)).astype(np.float32)
     def gpu():
+        fa_gpu.STATS["layer"] = None
         d_pos = cuda.to_device(pos); d_acc = cuda.device_array((n, 3), dtype=np.float32)
         nbody_acc[(n + 127) // 128, 128](d_pos, d_acc, 1e-3)
         return d_acc.copy_to_host()
@@ -115,7 +118,8 @@ def bench_matmul(n):
     a = np.random.default_rng(1).standard_normal((n, n)).astype(np.float32)
     b = np.random.default_rng(2).standard_normal((n, n)).astype(np.float32)
     def gpu():
-        return cp.asnumpy(cp.asarray(a) @ cp.asarray(b))
+        fa_gpu.STATS["layer"] = None
+        return cp.asnumpy(cp.matmul(cp.asarray(a), cp.asarray(b)))
     gms, c = timed(gpu)
     cms, ref = timed(lambda: a @ b, reps=3)
     return {"bench": "matmul", "n": n, "gpu_ms": gms, "cpu_ms": cms, "err": float(np.abs(c - ref).max()), "layer": layer_now()}

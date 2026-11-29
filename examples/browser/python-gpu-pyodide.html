@@ -68,33 +68,45 @@ import sys, io, time, json, contextlib
 sys.path.insert(0, '/work/python')
 import fa_gpu
 fa_gpu.install()
+import traceback
 def run_file(path):
+    # 例外不往外丟：完整 Traceback 以文字回傳（頁面會寫進 #out，不靠 console 轉送）
     buf = io.StringIO()
     g = {'__file__': path, '__name__': '__main__'}
     t0 = time.perf_counter()
-    with contextlib.redirect_stdout(buf):
-        exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), g)
-    return (time.perf_counter() - t0) * 1000, buf.getvalue()
+    err = ''
+    fa_gpu.STATS['layer'] = None   # 每個範例各自記錄實際用到的層，不沿用上一個範例的標籤
+    try:
+        with contextlib.redirect_stdout(buf):
+            exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), g)
+    except BaseException:
+        err = traceback.format_exc()
+    return (time.perf_counter() - t0) * 1000, buf.getvalue(), err
 `);
   const runPy = async (expr) => JSON.parse(String(await pyodide.runPythonAsync(expr)));
   // 先探測宿主通道（run_sync → _fa_gpu.call），確認不會卡住；卡住時這一行之後不會再印
   pyodide.registerJsModule('_fa_gpu', gpuHost);
   log('探測：fa_gpu.info() 開始');
   log('探測結果：' + String(await pyodide.runPythonAsync('import json\njson.dumps(fa_gpu.info())')));
-  const RUN = (path) => `json.dumps(dict(zip(['ms','out','layer'], (lambda r: (r[0], r[1], fa_gpu.STATS.get('layer') or '未知'))(run_file('${path}')))))`;
+  const RUN = (path) => `json.dumps(dict(zip(['ms','out','err','layer'], (lambda r: (r[0], r[1], r[2], fa_gpu.STATS.get('layer') or '未知'))(run_file('${path}')))))`;
 
   // 1) 四個範例：GPU 路徑 與 CPU 基準（同一程式，只換宿主）
   log('\n== 範例：GPU 路徑（宿主回報 WebGPU 才算）與 CPU 基準（宿主停用）==');
   const rowsEx = [];
+  // 每個範例各自 try：一個失敗不影響其他範例與量測；失敗時完整 Traceback 寫進頁面（#out）
   for (const f of EXAMPLES) {
     const path = '/work/examples/python/' + f;
-    pyodide.registerJsModule('_fa_gpu', gpuHost); stderrBuf = [];
-    const g = await runPy(RUN(path)); const gErr = stderrBuf.join('');
-    pyodide.registerJsModule('_fa_gpu', cpuHost); stderrBuf = [];
-    const c = await runPy(RUN(path)); const cErr = stderrBuf.join('');
-    rowsEx.push({ f, g, c, gErr, cErr });
-    log('\n[' + f + ']\n  GPU 路徑：' + Math.round(g.ms) + ' ms，實際層：' + g.layer + '\n  ' + g.out.trim().split('\n').join('\n  ') +
-        '\n  CPU 基準：' + Math.round(c.ms) + ' ms，實際層：' + c.layer + '\n  CPU 模式的提示（stderr）：' + (cErr.trim().split('\n').filter((x) => /fa-bridge|GPU|CPU/.test(x)).slice(0, 2).join(' / ') || '（無）'));
+    try {
+      pyodide.registerJsModule('_fa_gpu', gpuHost); stderrBuf = [];
+      const g = await runPy(RUN(path)); const gErr = stderrBuf.join('');
+      pyodide.registerJsModule('_fa_gpu', cpuHost); stderrBuf = [];
+      const c = await runPy(RUN(path)); const cErr = stderrBuf.join('');
+      rowsEx.push({ f, g, c, gErr, cErr });
+      log('\n[' + f + ']\n  GPU 路徑：' + Math.round(g.ms) + ' ms，實際層：' + g.layer + (g.err ? '\n  GPU 路徑 Traceback：\n' + g.err : '') + '\n  ' + g.out.trim().split('\n').join('\n  ') +
+          '\n  CPU 基準：' + Math.round(c.ms) + ' ms，實際層：' + c.layer + (c.err ? '\n  CPU 路徑 Traceback：\n' + c.err : '') + '\n  CPU 模式的提示（stderr）：' + (cErr.trim().split('\n').filter((x) => /fa-bridge|GPU|CPU/.test(x)).slice(0, 2).join(' / ') || '（無）'));
+    } catch (e) {
+      log('\n[' + f + '] 執行層級失敗（完整訊息）：\n' + String((e && (e.message || e)) || e));
+    }
   }
 
   // 2) 量測：numba vadd／reduce／nbody 與 cupy matmul，GPU 路徑 與 numpy CPU（bench_numba.py）

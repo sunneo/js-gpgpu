@@ -1,0 +1,267 @@
+<!doctype html>
+<!-- js-gpgpu 驗證頁：開啟後依序跑 JS（向量加法、歸約、矩陣乘、n-body、cudaweb 矩陣乘）與 Python（numba／cupy 範例與量測），
+     最後印出交叉點掃描（2^16..2^24）與可複製的結果摘要。
+     需要本機伺服器：在 js-gpgpu 根目錄執行  python -m http.server 8081 ，再開  http://127.0.0.1:8081/examples/verify/verify.html
+     Pyodide 與 numpy 由 jsDelivr 在頁面載入時取得（不下載到本機）。 -->
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>js-gpgpu 驗證頁</title>
+<style>body{font-family:system-ui,sans-serif;margin:16px;max-width:980px}pre{background:#f6f6f6;padding:10px;white-space:pre-wrap}textarea{width:100%;font-family:monospace}</style>
+</head>
+<body>
+<h2>js-gpgpu 驗證頁</h2>
+<p>自動依序執行，完成後最下方的文字框是可複製的結果摘要。沒有 GPU 時會明確寫出「沒有 GPU」並改用 CPU 路徑，不會假裝是 GPU。</p>
+<textarea id="sum" rows="6" readonly placeholder="執行中…（完成後會出現摘要）"></textarea>
+<pre id="out">載入中…</pre>
+
+<script src="../../core/kir.js"></script>
+<script src="../../opencl/cl_front.js"></script>
+<script src="../../opencl/cl_icd.js"></script>
+<script src="../../core/kir_gen.js"></script>
+<script src="../../core/kir_webgpu.js"></script>
+<script src="../../platform/py_gpu_host.js"></script>
+<script type="module">
+import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/pyodide.mjs';
+const { createPyGpuHost } = window.FaPyGpuHost;
+
+const out = document.getElementById('out');
+const sumBox = document.getElementById('sum');
+const log = (s) => { out.textContent += '\n' + s; console.log(s); };
+out.textContent = '';
+const T0 = performance.now();
+
+// ---------- JS：OpenCL C 核心（與 gpu-vs-cpu-bench.html 相同）----------
+const KS = {
+  vadd: '__kernel void vadd(__global const float* a, __global const float* b, __global float* c) { int i = get_global_id(0); c[i] = a[i] + b[i]; }',
+  red: '__kernel void red(__global const float* a, __global float* p, int chunk, int n) { int g = get_global_id(0); float s = 0.0; int lo = g * chunk; for (int k = 0; k < chunk; k++) { int i = lo + k; if (i < n) { s = s + a[i]; } } p[g] = s; }',
+  mm: '__kernel void mm(__global const float* A, __global const float* B, __global float* C, int K, int N) { int i = get_global_id(0); for (int j = 0; j < N; j++) { float acc = 0.0; for (int k = 0; k < K; k++) { acc = acc + A[i * K + k] * B[k * N + j]; } C[i * N + j] = acc; } }',
+  nb: '__kernel void nb(__global const float* px, __global const float* py, __global const float* pz, __global float* ax, __global float* ay, __global float* az, int n, float eps) { int i = get_global_id(0); float xi = px[i]; float yi = py[i]; float zi = pz[i]; float sx = 0.0; float sy = 0.0; float sz = 0.0; for (int j = 0; j < n; j++) { float dx = px[j] - xi; float dy = py[j] - yi; float dz = pz[j] - zi; float r2 = dx * dx + dy * dy + dz * dz + eps; float inv = 1.0 / (r2 * sqrt(r2)); sx = sx + dx * inv; sy = sy + dy * inv; sz = sz + dz * inv; } ax[i] = sx; ay[i] = sy; az[i] = sz; }',
+};
+const asF = (u8, n) => new Float32Array(u8.buffer, u8.byteOffset, n);
+const rnd = (n, f) => new Float32Array(n).map((_, i) => f(i));
+const maxAbs = (a, b) => { let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+const maxMag = (a) => { let m = 1; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i])); return m; };
+
+async function gpuInfo() {
+  try {
+    if (!navigator.gpu) throw new Error('沒有 navigator.gpu（這個瀏覽器沒有 WebGPU）');
+    const ad = await navigator.gpu.requestAdapter(); if (!ad) throw new Error('requestAdapter 回傳 null（沒有可用的 GPU 轉接器）');
+    const info = ad.info || {};
+    return { dev: FaKirWebGPU.createDevice(await ad.requestDevice(), { wg: 64 }), kind: 'webgpu', name: String(info.description || info.device || info.vendor || '') };
+  } catch (e) { return { dev: undefined, kind: 'js', why: String((e && e.message) || e), name: '' }; }
+}
+
+const resolvePath = (base, rel) => { const p = base.split('/'); p.pop(); for (const x of rel.split('/')) { if (x === '..') p.pop(); else if (x && x !== '.') p.push(x); } return p.join('/'); };
+async function loadCudaweb() {
+  const files = {};
+  const fetchClosure = async (path) => { if (files[path]) return; const s = await (await fetch('../../' + path)).text(); files[path] = s; for (const m of s.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) if (m[1].startsWith('.')) await fetchClosure(resolvePath(path, m[1])); };
+  await fetchClosure('cudaweb/cudaweb_runtime.js'); await fetchClosure('ops/mm_ops.js'); await fetchClosure('ops/nn_ops.js');
+  const cache = {};
+  const run = (path) => { if (cache[path]) return cache[path].exports; const mod = { exports: {} }; cache[path] = mod; new Function('require', 'module', 'exports', files[path])((r) => run(resolvePath(path, r)), mod, mod.exports); return mod.exports; };
+  return { CW: run('cudaweb/cudaweb_runtime.js'), nn: run('ops/nn_ops.js'), mm: run('ops/mm_ops.js') };
+}
+
+// 每列的結構：{section, name, n, cpuMs, gpuMs, err, tol, layer}；通過條件：err <= tol 且 GPU 欄確實是 GPU（或 cudaweb）
+const rows = [];
+const exRows = [];   // Python 範例（正確性）的結果
+const timeIt = async (f) => { await f(); const t0 = performance.now(); const r = await f(); return { ms: performance.now() - t0, r }; };
+const passOf = (r) => r.err <= r.tol && /WebGPU|cudaweb/.test(r.layer || '');
+function addRow(r) { rows.push(r); log((passOf(r) ? '✔ 通過 ' : '✘ 失敗 ') + r.section + ' ' + r.name + ' | CPU ' + r.cpuMs.toFixed(2) + ' ms | GPU ' + r.gpuMs.toFixed(2) + ' ms | 倍數 CPU÷GPU ' + (r.cpuMs / r.gpuMs).toFixed(2) + ' | 誤差 ' + r.err.toExponential(2) + '（容許 ' + r.tol + '）| 實際層：' + r.layer); }
+
+(async () => {
+  const g = await gpuInfo();
+  const gpuLine = g.kind === 'webgpu' ? 'GPU：WebGPU（轉接器：' + (g.name || '名稱未提供') + '）' : '沒有 GPU（' + g.why + '）：下面的 "GPU" 欄實際是 JS 參考驅動，不是 GPU';
+  log('== JS 路徑 ==\n' + gpuLine);
+  const L = FaClIcd.createLoader();
+  L.registerDriver(FaClIcd.makeKirDriver({ mods: { FaClFront, FaKir }, device: g.dev, kind: g.kind, name: 'fa-' + g.kind }));
+  const plat = L.platforms()[0], cd = L.devices(plat)[0], ctx = L.createContext([cd]), q = L.createQueue(ctx, cd);
+  const prog = (src) => L.build(L.createProgram(ctx, src));
+  const buf = (arr) => L.createBuffer(ctx, {}, arr.byteLength, new Uint8Array(arr.buffer));
+  const empty = (bytes) => L.createBuffer(ctx, {}, bytes);
+  const layerJs = g.kind === 'webgpu' ? 'WebGPU（OpenCL C 經 KIR 轉成 WGSL）' : 'JS 參考驅動（沒有 GPU）';
+
+  async function jsVadd(N) {
+    const a = rnd(N, (i) => i % 1000), b = rnd(N, (i) => (i * 3) % 997);
+    const cpu = await timeIt(async () => { const r = new Float32Array(N); for (let i = 0; i < N; i++) r[i] = a[i] + b[i]; return r; });
+    const k = L.createKernel(prog(KS.vadd), 'vadd');
+    const bA = buf(a), bB = buf(b), bC = empty(N * 4);
+    L.setArg(k, 0, bA); L.setArg(k, 1, bB); L.setArg(k, 2, bC);
+    const gpu = await timeIt(async () => { await L.enqueueNDRange(q, k, [N]); return asF((await L.enqueueRead(q, bC)).data, N); });
+    return { cpuMs: cpu.ms, gpuMs: gpu.ms, err: maxAbs(gpu.r, cpu.r), tol: 0 };
+  }
+  // 歸約：每個工作項加 256 個（N 越大工作項越多，避免少數工作項長時間迴圈）
+  async function jsReduce(N) {
+    const CH = 256, G = N / CH, a = rnd(N, (i) => (i % 7) * 0.25);
+    const cpu = await timeIt(async () => { const p = new Float32Array(G); for (let gi = 0; gi < G; gi++) { let s = 0; for (let i = gi * CH; i < (gi + 1) * CH; i++) s += a[i]; p[gi] = s; } return p; });
+    const k = L.createKernel(prog(KS.red), 'red');
+    const bA = buf(a), bP = empty(G * 4);
+    L.setArg(k, 0, bA); L.setArg(k, 1, bP); L.setArg(k, 2, CH); L.setArg(k, 3, N);
+    const gpu = await timeIt(async () => { await L.enqueueNDRange(q, k, [G]); return asF((await L.enqueueRead(q, bP)).data, G); });
+    return { cpuMs: cpu.ms, gpuMs: gpu.ms, err: maxAbs(gpu.r, cpu.r) / maxMag(cpu.r), tol: 1e-6 };
+  }
+
+  // 1) 基本項目
+  {
+    const N = 1 << 20; const r = await jsVadd(N);
+    addRow({ section: 'JS', name: '向量加法 N=2^20', n: N, cpuMs: r.cpuMs, gpuMs: r.gpuMs, err: r.err, tol: r.tol, layer: layerJs });
+  }
+  {
+    const N = 1 << 20; const r = await jsReduce(N);
+    addRow({ section: 'JS', name: '歸約 N=2^20（每工作項 256）', n: N, cpuMs: r.cpuMs, gpuMs: r.gpuMs, err: r.err, tol: r.tol, layer: layerJs });
+  }
+  {
+    const M = 512, K = 512, N = 512, A = rnd(M * K, (i) => ((i * 7) % 13) - 6), B = rnd(K * N, (i) => ((i * 5) % 11) - 5);
+    const cpu = await timeIt(async () => { const C = new Float32Array(M * N); for (let i = 0; i < M; i++) for (let j = 0; j < N; j++) { let s = 0; for (let k2 = 0; k2 < K; k2++) s += A[i * K + k2] * B[k2 * N + j]; C[i * N + j] = s; } return C; });
+    const k = L.createKernel(prog(KS.mm), 'mm');
+    const bA = buf(A), bB = buf(B), bC = empty(M * N * 4);
+    L.setArg(k, 0, bA); L.setArg(k, 1, bB); L.setArg(k, 2, bC); L.setArg(k, 3, K); L.setArg(k, 4, N);
+    const gpu = await timeIt(async () => { await L.enqueueNDRange(q, k, [M]); return asF((await L.enqueueRead(q, bC)).data, M * N); });
+    addRow({ section: 'JS', name: '矩陣乘 512×512×512', n: M, cpuMs: cpu.ms, gpuMs: gpu.ms, err: maxAbs(gpu.r, cpu.r), tol: 1e-3, layer: layerJs });
+  }
+  for (const N of [1024, 4096]) {
+    const px = rnd(N, (i) => Math.sin(i)), py = rnd(N, (i) => Math.cos(i)), pz = rnd(N, (i) => i / N), eps = 1e-3;
+    const cpu = await timeIt(async () => {
+      const ax = new Float32Array(N);
+      for (let i = 0; i < N; i++) { const xi = px[i], yi = py[i], zi = pz[i]; let sx = 0;
+        for (let j = 0; j < N; j++) { const dx = px[j] - xi, dy = py[j] - yi, dz = pz[j] - zi; const r2 = dx * dx + dy * dy + dz * dz + eps; const inv = 1 / (r2 * Math.sqrt(r2)); sx += dx * inv; }
+        ax[i] = sx; }
+      return ax;
+    });
+    const k = L.createKernel(prog(KS.nb), 'nb');
+    const bx = buf(px), by = buf(py), bz = buf(pz), ox = empty(N * 4), oy = empty(N * 4), oz = empty(N * 4);
+    [bx, by, bz, ox, oy, oz].forEach((b, i) => L.setArg(k, i, b)); L.setArg(k, 6, N); L.setArg(k, 7, eps);
+    const gpu = await timeIt(async () => { await L.enqueueNDRange(q, k, [N]); return asF((await L.enqueueRead(q, ox)).data, N); });
+    addRow({ section: 'JS', name: 'n-body N=' + N + '（x 加速度）', n: N, cpuMs: cpu.ms, gpuMs: gpu.ms, err: maxAbs(gpu.r, cpu.r) / maxMag(cpu.r), tol: 1e-3, layer: layerJs });
+  }
+  try {
+    const cw = await loadCudaweb();
+    const rt = cw.CW.createRuntime({ nn: cw.nn, mm: cw.mm, navigator });
+    const M = 256, K = 256, N = 256, A = Array.from({ length: M * K }, (_, i) => ((i * 7) % 13) - 6), B = Array.from({ length: K * N }, (_, i) => ((i * 5) % 11) - 5);
+    const cpu = await timeIt(async () => { const C = new Float32Array(M * N); for (let i = 0; i < M; i++) for (let j = 0; j < N; j++) { let s = 0; for (let k2 = 0; k2 < K; k2++) s += A[i * K + k2] * B[k2 * N + j]; C[i * N + j] = s; } return C; });
+    const gpu = await timeIt(async () => (await rt.matmul(A, B, M, K, N)));
+    addRow({ section: 'JS', name: 'cudaweb 矩陣乘 256', n: M, cpuMs: cpu.ms, gpuMs: gpu.ms, err: maxAbs(gpu.r.result, cpu.r), tol: 1e-3, layer: 'cudaweb（層級 ' + gpu.r.info.layer + '）' });
+  } catch (e) { log('cudaweb 略過：' + ((e && e.message) || e)); }
+
+  // 2) 交叉點掃描（JS）：向量加法與歸約，2^16..2^24
+  const scan = [];
+  log('\n== 交叉點掃描（JS，2^16..2^24；倍數 > 1 表示 GPU 較快）==');
+  for (let e = 16; e <= 24; e++) {
+    const N = 1 << e;
+    const va = await jsVadd(N), rd = await jsReduce(N);
+    scan.push({ e, N, va, rd });
+    log('2^' + e + ' (' + N + ')  向量加法 CPU ' + va.cpuMs.toFixed(2) + ' / GPU ' + va.gpuMs.toFixed(2) + ' ms（倍數 ' + (va.cpuMs / va.gpuMs).toFixed(2) + '）  歸約 CPU ' + rd.cpuMs.toFixed(2) + ' / GPU ' + rd.gpuMs.toFixed(2) + ' ms（倍數 ' + (rd.cpuMs / rd.gpuMs).toFixed(2) + '）');
+  }
+  const threshold = (key) => {
+    // 門檻：從某個 N 起、之後所有較大的 N 都是 GPU 較快
+    for (let i = 0; i < scan.length; i++) {
+      const ok = scan.slice(i).every((s) => s[key].cpuMs / s[key].gpuMs > 1);
+      if (ok) return scan[i].N;
+    }
+    return null;
+  };
+  const thVadd = threshold('va'), thRed = threshold('rd');
+  log('向量加法門檻：' + (thVadd ? 'N ≥ ' + thVadd + '（2^' + Math.log2(thVadd) + '）' : '本機在掃描範圍內 GPU 都不較快'));
+  log('歸約門檻：' + (thRed ? 'N ≥ ' + thRed + '（2^' + Math.log2(thRed) + '）' : '本機在掃描範圍內 GPU 都不較快'));
+  window.__SCAN__ = { vadd: thVadd, reduce: thRed };
+
+  // 3) Python（Pyodide）：numba 與 cupy 範例（GPU 宿主）與量測（bench_numba.py）
+  await runPython();
+
+  // 4) 摘要
+  const passed = rows.filter(passOf).length;
+  const lines = [];
+  lines.push('js-gpgpu 驗證結果（' + new Date().toISOString().slice(0, 19) + '）');
+  lines.push('瀏覽器：' + navigator.userAgent);
+  lines.push(gpuLine);
+  lines.push('項目 | 通過 | CPU ms | GPU ms | 倍數 | 誤差 | 容許 | 實際層');
+  for (const r of rows) lines.push(r.name + ' | ' + (passOf(r) ? '通過' : '失敗') + ' | ' + r.cpuMs.toFixed(2) + ' | ' + r.gpuMs.toFixed(2) + ' | ' + (r.cpuMs / r.gpuMs).toFixed(2) + ' | ' + r.err.toExponential(2) + ' | ' + r.tol + ' | ' + r.layer);
+  lines.push('交叉點：向量加法 ' + (thVadd ? 'N≥2^' + Math.log2(thVadd) : '無') + '；歸約 ' + (thRed ? 'N≥2^' + Math.log2(thRed) : '無'));
+  for (const x of exRows) lines.push(x.name + ' | ' + (x.pass ? '通過' : '失敗') + ' | Python 範例 | ' + x.layer);
+  const allPass = passed === rows.length && exRows.every((x) => x.pass);
+  lines.push('通過 ' + passed + ' / ' + rows.length + ' 項量測；範例 ' + exRows.filter((x) => x.pass).length + ' / ' + exRows.length + '；整體：' + (allPass ? '全部通過' : '有失敗項目'));
+  lines.push('總耗時 ' + Math.round((performance.now() - T0) / 1000) + ' 秒');
+  sumBox.value = lines.join('\n');
+  sumBox.rows = lines.length + 1;
+  log('\n== 摘要（可複製）==\n' + sumBox.value);
+  log('EX-DONE');
+})().catch((e) => { log('失敗：' + ((e && (e.message || e)) || e)); log('EX-DONE'); });
+
+async function runPython() {
+  log('\n== Python（Pyodide）：numba／cupy 範例與量測 ==');
+  let pyodide;
+  try {
+    pyodide = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v314.0.7/full/' });
+    await pyodide.loadPackage(['numpy']);
+  } catch (e) { log('未驗證：無法從 CDN 載入 Pyodide 或 numpy（' + ((e && e.message) || e) + '）'); return; }
+
+  const SHIM = ['fa_gpu.py', 'numba/__init__.py', 'numba/cuda.py', 'numba/wgsl.py', 'numba/openclc.py',
+    'cupy/__init__.py', 'cupy/cuda.py', 'pycuda/__init__.py', 'pycuda/autoinit.py', 'pycuda/compiler.py', 'pycuda/driver.py',
+    'torch/__init__.py', 'torch/cuda.py', 'torch/optim.py', 'torch/nn/__init__.py', 'torch/nn/functional.py'];
+  const EXAMPLES = ['vadd_numba.py', 'reduce_numba.py', 'nbody_numba.py', 'matmul_cupy.py'];
+  const put = async (rel, dst) => { const s = await (await fetch('../../' + rel)).text(); const full = '/work/' + dst; pyodide.FS.mkdirTree(full.slice(0, full.lastIndexOf('/'))); pyodide.FS.writeFile(full, s); };
+  for (const f of SHIM) await put('python/' + f, 'python/' + f);
+  for (const f of EXAMPLES.map((x) => 'cuda-style/' + x).concat(['cuda-style/bench_numba.py'])) await put('examples/python/' + f, 'examples/python/' + f);
+
+  // cudaweb 的 matmul 供 cupy 墊片使用（與 python-gpu-pyodide.html 相同）
+  let matmul;
+  try {
+    const cw = await loadCudaweb();
+    matmul = async (A, B, m, k, n) => { const rt = cw.CW.createRuntime({ nn: cw.nn, mm: cw.mm, navigator }); return (await rt.matmul(A, B, m, k, n)).result; };
+  } catch (e) { log('cudaweb 載入失敗（cupy matmul 會退回 CPU）：' + ((e && e.message) || e)); }
+  const gpuHost = createPyGpuHost({ navigator, matmul });
+
+  pyodide.registerJsModule('_fa_gpu', gpuHost);
+  await pyodide.runPythonAsync(`
+import sys, io, time, json, contextlib, traceback
+sys.path.insert(0, '/work/python')
+import fa_gpu
+fa_gpu.install()
+def run_file(path):
+    buf = io.StringIO()
+    g = {'__file__': path, '__name__': '__main__'}
+    fa_gpu.STATS['layer'] = None
+    err = ''
+    t0 = time.perf_counter()
+    try:
+        with contextlib.redirect_stdout(buf):
+            exec(compile(open(path, encoding='utf-8').read(), path, 'exec'), g)
+    except BaseException:
+        err = traceback.format_exc()
+    return (time.perf_counter() - t0) * 1000, buf.getvalue(), err, (fa_gpu.STATS.get('layer') or '未知')
+`);
+  log('探測：' + String(await pyodide.runPythonAsync('import json\njson.dumps(fa_gpu.info())')));
+
+  // 範例：各自 try，完整 Traceback 寫進頁面
+  const MARK = { 'vadd_numba.py': '全部正確', 'reduce_numba.py': '全部正確', 'nbody_numba.py': '最大誤差', 'matmul_cupy.py': '（正確）' };
+  for (const f of EXAMPLES) {
+    try {
+      const r = JSON.parse(String(await pyodide.runPythonAsync(`json.dumps(dict(zip(['ms','out','err','layer'], run_file('/work/examples/python/cuda-style/${f}'))))`)));
+      const ok = !r.err && r.out.indexOf(MARK[f]) >= 0 && /WebGPU|cudaweb/.test(r.layer);
+      exRows.push({ name: 'Python 範例 ' + f, pass: ok, layer: r.layer });
+      log((ok ? '✔ 通過 ' : '✘ 失敗 ') + 'Python 範例 ' + f + '（' + Math.round(r.ms) + ' ms，實際層：' + r.layer + '）');
+      log(r.out.trim().split('\n').map((x) => '    ' + x).join('\n'));
+      if (r.err) log('    Traceback：\n' + r.err);
+    } catch (e) { exRows.push({ name: 'Python 範例 ' + f, pass: false, layer: '執行失敗' }); log('✘ 失敗 Python 範例 ' + f + '：' + ((e && e.message) || e)); }
+  }
+
+  // 量測：bench_numba.py 的函式（GPU 路徑 與 numpy CPU），每一項獨立 try
+  const BENCH = [['vadd', 'bench_vadd', [1 << 20], 0, 'vadd N=2^20'], ['reduce', 'bench_reduce', [1 << 20], 1e-3, 'reduce N=2^20'],
+    ['nbody', 'bench_nbody', [1024], 1e-2, 'n-body N=1024'], ['matmul', 'bench_matmul', [128, 256], 1e-2, 'cupy matmul']];
+  for (const [kind, fn, sizes, tol, label] of BENCH) {
+    try {
+      const code = [
+        'import json as _j',
+        'import fa_gpu as _fg',
+        '_p = "/work/examples/python/cuda-style/bench_numba.py"',
+        '_g = {"__file__": _p, "__name__": "bench"}',
+        'exec(compile(open(_p, encoding="utf-8").read(), _p, "exec"), _g)',
+        '_j.dumps([_g[' + JSON.stringify(fn) + '](int(v)) for v in ' + JSON.stringify(sizes) + '])',
+      ].join('\n');
+      const res = JSON.parse(String(await pyodide.runPythonAsync(code)));
+      for (const r of res) {
+        const row = { section: 'Python', name: label + ' N=' + r.n, n: r.n, cpuMs: r.cpu_ms, gpuMs: r.gpu_ms, err: r.err, tol: tol, layer: r.layer };
+        addRow(row);
+      }
+    } catch (e) { log('✘ 失敗 量測 ' + kind + '：' + ((e && e.message) || e)); }
+  }
+}
+</script>
+</body></html>

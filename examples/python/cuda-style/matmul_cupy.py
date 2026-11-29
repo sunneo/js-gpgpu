@@ -10,6 +10,7 @@ import cupy as cp
 for n in (16, 128):
     a = np.random.default_rng(1).standard_normal((n, n)).astype(np.float32)
     b = np.random.default_rng(2).standard_normal((n, n)).astype(np.float32)
-    c = cp.asnumpy(cp.asarray(a) @ cp.asarray(b))
+    # 用 cp.matmul（會走 GPU 橋接）；`@` 在這個墊片裡是 numpy 的 CPU 乘法，不是 GPU
+    c = cp.asnumpy(cp.matmul(cp.asarray(a), cp.asarray(b)))
     err = float(np.abs(c - a @ b).max())
     print("%dx%d 最大誤差 = %.2e %s" % (n, n, err, "（正確）" if err < 1e-2 else "（不符）"))
