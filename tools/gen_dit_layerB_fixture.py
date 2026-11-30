@@ -85,6 +85,17 @@ with torch.no_grad():
 out["loss"] = {"clean": flat(clean), "eps": flat(eps_loss), "t": t_loss.tolist(), "noisy": flat(noisy),
                "pred": flat(pred), "value": float(loss.item())}
 
+# ---- 單步梯度：loss = MSE(model(noisy), ε)；對每個參數與對 noisy 輸入的梯度（PyTorch autograd）----
+model.zero_grad()
+noisy_g = noisy.clone().requires_grad_(True)
+pred_g = model(noisy_g, t_loss, class_labels=labels).sample
+loss_g = torch.nn.functional.mse_loss(pred_g.float(), eps_loss.float())
+loss_g.backward()
+out["grads"] = {"loss": float(loss_g.item()), "noisy": flat(noisy_g.grad), "params": {}}
+for name, p in model.named_parameters():
+    out["grads"]["params"][name] = flat(p.grad)
+model.zero_grad()
+
 # ---- DDIM 取樣（η＝0，4 步）：每一步的 x 與 torch 的排程器輸出 ----
 sched_ddim = DDIMScheduler(num_train_timesteps=1000, beta_schedule="linear", prediction_type="epsilon", clip_sample=False)
 sched_ddim.set_timesteps(4)
