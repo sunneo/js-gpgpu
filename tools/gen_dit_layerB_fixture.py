@@ -1,0 +1,72 @@
+"""B 層對拍的期望值與權重（PyTorch／diffusers 產生）。
+
+用法（需要裝有 torch 與 diffusers 的 python，例如 E:\\Temp\\fa-diffusers-env）：
+  python tools/gen_dit_layerB_fixture.py > tools/dit_layerB_fixture.json
+
+模型：diffusers.DiTTransformer2DModel 小版本（4 頭、每頭 16 維、3 層、patch 2、16×16×3、類別 42 個），隨機初始化（seed 0），eval 模式。
+輸出：全部權重（扁平列表＋形狀）、輸入、以及每一層的輸出（hook 取得），JS 端逐層比對。
+前饋寬度：diffusers 預設 4 倍（F＝4·d）。
+"""
+import json
+import sys
+
+import torch
+
+from diffusers import DiTTransformer2DModel
+
+torch.manual_seed(0)
+NUM_CLASSES = 42
+model = DiTTransformer2DModel(
+    num_attention_heads=4, attention_head_dim=16, in_channels=3, out_channels=3,
+    num_layers=3, dropout=0.0, attention_bias=True, sample_size=16, patch_size=2,
+    activation_fn="gelu-approximate", num_embeds_ada_norm=NUM_CLASSES, norm_type="ada_norm_zero",
+    norm_elementwise_affine=False, norm_eps=1e-5,
+)
+model.eval()
+
+# 隨機化所有參數（預設的 adaLN-Zero 線性層初始化為零，會讓比對沒有意義）
+with torch.no_grad():
+    for name, p in model.named_parameters():
+        p.copy_(torch.randn_like(p) * 0.05)
+    for name, b in model.named_buffers():
+        pass
+
+B = 2
+x = torch.randn(B, 3, 16, 16)
+t = torch.tensor([10, 500], dtype=torch.long)
+labels = torch.tensor([3, 40], dtype=torch.long)
+
+acts = {}
+
+
+def hook(name):
+    def f(mod, inp, out):
+        acts[name] = out.detach().clone()
+    return f
+
+
+model.pos_embed.register_forward_hook(hook("patch_pos"))
+for i, blk in enumerate(model.transformer_blocks):
+    blk.register_forward_hook(hook("block%d" % i))
+with torch.no_grad():
+    cond = model.transformer_blocks[0].norm1.emb(t, labels, hidden_dtype=torch.float32)
+    acts["cond"] = cond.clone()
+    y = model(x, t, class_labels=labels).sample
+acts["out"] = y.clone()
+
+
+def flat(t_):
+    return {"shape": list(t_.shape), "data": t_.detach().reshape(-1).double().tolist()}
+
+
+out = {"generator": "torch %s + diffusers DiTTransformer2DModel（隨機初始化，seed 0，參數 N(0, 0.05²)）" % torch.__version__,
+       "config": {"num_heads": 4, "head_dim": 16, "num_layers": 3, "in_channels": 3, "out_channels": 3,
+                  "patch": 2, "H": 16, "W": 16, "num_classes": NUM_CLASSES, "eps_norm": 1e-5, "eps_out": 1e-6},
+       "weights": {}, "input": {"x": flat(x), "t": t.tolist(), "labels": labels.tolist()}, "acts": {}}
+for name, p in model.state_dict().items():
+    out["weights"][name] = flat(p)
+# 固定的 2D 正弦位置表（diffusers 的 PatchEmbed 以非持久緩衝區保存，不在 state_dict 內）
+out["weights"]["pos_embed.pos_embed"] = flat(model.pos_embed.pos_embed)
+for name, a in acts.items():
+    out["acts"][name] = flat(a)
+json.dump(out, sys.stdout)
