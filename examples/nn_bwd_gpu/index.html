@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>nn_bwd_gpu WebGPU 核心驗證</title>
+</head>
+<body>
+<h1>nn_bwd_gpu WebGPU 核心驗證</h1>
+<p>逐元素比對：WebGPU 核心 vs PyTorch autograd（tools/nn_bwd_fixture.json、tools/nn_extra_fixture.json）與 CPU 參考版（ops/nn_bwd.js、ops/nn_extra.js）。門檻：絕對 1e-4 + 相對 1e-4（float32 GPU）。每個結果都要 layer＝T1（WGSL）才算通過。</p>
+<pre id="out">執行中…</pre>
+<script>
+// 極簡模組載入器（與 examples/nn_extra_gpu/index.html 相同）
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url)).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  // eslint-disable-next-line no-new-func
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) {
+  await prefetchMod(url);
+  return evalMod(url);
+}
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, results: {}, ok: true };
+  const log = (s) => { document.getElementById('out').textContent = s; };
+  try {
+    const base = location.href;
+    const fb = await (await fetch('../../tools/nn_bwd_fixture.json')).json();
+    const fe = await (await fetch('../../tools/nn_extra_fixture.json')).json();
+    await loadMod(new URL('../../ops/nn_ops.js', base).href);
+    const CPU = await loadMod(new URL('../../ops/nn_bwd.js', base).href);
+    const CPUE = await loadMod(new URL('../../ops/nn_extra.js', base).href);
+    const G = await loadMod(new URL('../../ops/nn_bwd_gpu.js', base).href);
+    const f32 = (a) => Float32Array.from(a);
+    const cmp = (got, want) => {
+      let worstAbs = 0, worstRel = 0, bad = 0;
+      for (let i = 0; i < want.length; i++) {
+        const err = Math.abs(got[i] - want[i]);
+        worstAbs = Math.max(worstAbs, err);
+        worstRel = Math.max(worstRel, err / Math.max(1e-12, Math.abs(want[i])));
+        if (err > 1e-4 + 1e-4 * Math.abs(want[i])) bad++;
+      }
+      return { max_abs: worstAbs, max_rel: worstRel, bad };
+    };
+    // 每個 op 回傳 {name: 輸出陣列}；比對 GPU 對 torch、GPU 對 CPU 參考
+    const record = (name, gpuRes, info, torchMap, cpuMap) => {
+      const r = { layer: info.layer, reason: info.layer === 'T1' ? '' : info.reason, vs_torch: {}, vs_cpu_ref: {} };
+      let pass = info.layer === 'T1';
+      for (const k of Object.keys(torchMap)) {
+        r.vs_torch[k] = cmp(gpuRes[k], torchMap[k]);
+        r.vs_cpu_ref[k] = cmp(gpuRes[k], cpuMap[k]);
+        if (r.vs_torch[k].bad || r.vs_cpu_ref[k].bad) pass = false;
+      }
+      r.pass = pass;
+      out.results[name] = r;
+      if (!pass) out.ok = false;
+      log(JSON.stringify(out, null, 1));
+    };
+    const runOp = async (name, fn) => {
+      try { await fn(); } catch (e) { out.results[name] = { error: String((e && e.stack) || e) }; out.ok = false; log(JSON.stringify(out, null, 1)); }
+    };
+
+    await runOp('linear_bwd', async () => {
+      const c = fb.linear;
+      const g = await G.linearBwd(f32(c.dy), f32(c.x), f32(c.W), c.R, c.Din, c.Dout, {});
+      const ref = CPU.linearBwd(f32(c.dy), f32(c.x), f32(c.W), c.R, c.Din, c.Dout);
+      record('linear_bwd', g.result, g.info,
+        { dx: f32(c.dx), dW: f32(c.dW), db: f32(c.db) },
+        { dx: f32(ref.dx), dW: f32(ref.dW), db: f32(ref.db) });
+    });
+    await runOp('silu_bwd', async () => {
+      const c = fb.silu;
+      const g = await G.siluBwd(f32(c.dy), f32(c.x), {});
+      record('silu_bwd', { dx: g.result }, g.info, { dx: f32(c.dx) }, { dx: f32(CPU.siluBwd(f32(c.dy), f32(c.x))) });
+    });
+    await runOp('gelu_tanh_bwd', async () => {
+      const c = fb.gelu_tanh;
+      const g = await G.geluTanhBwd(f32(c.dy), f32(c.x), {});
+      record('gelu_tanh_bwd', { dx: g.result }, g.info, { dx: f32(c.dx) }, { dx: f32(CPU.geluTanhBwd(f32(c.dy), f32(c.x))) });
+    });
+    await runOp('layer_norm_noaffine_bwd', async () => {
+      const c = fb.layer_norm_noaffine;
+      const g = await G.layerNormNoAffineBwd(f32(c.dy), f32(c.x), c.T, c.D, c.eps, {});
+      record('layer_norm_noaffine_bwd', { dx: g.result }, g.info, { dx: f32(c.dx) },
+        { dx: f32(CPU.layerNormNoAffineBwd(f32(c.dy), f32(c.x), c.T, c.D, c.eps)) });
+    });
+    await runOp('mha_noncausal_bwd', async () => {
+      const c = fb.mha_noncausal;
+      const g = await G.mhaNoncausalBwd(f32(c.dy), f32(c.q), f32(c.k), f32(c.v), c.T, c.H, c.hd, {});
+      const ref = CPU.mhaNoncausalBwd(f32(c.dy), f32(c.q), f32(c.k), f32(c.v), c.T, c.H, c.hd);
+      record('mha_noncausal_bwd', g.result, g.info,
+        { dq: f32(c.dq), dk: f32(c.dk), dv: f32(c.dv) },
+        { dq: f32(ref.dq), dk: f32(ref.dk), dv: f32(ref.dv) });
+    });
+    await runOp('modulate_bwd', async () => {
+      const c = fb.modulate;
+      const g = await G.modulateBwd(f32(c.dy), f32(c.xh), f32(c.s), c.B, c.N, c.D, {});
+      const ref = CPU.modulateBwd(f32(c.dy), f32(c.xh), f32(c.s), null, c.B, c.N, c.D);
+      record('modulate_bwd', g.result, g.info,
+        { dxh: f32(c.dxh), ds: f32(c.ds), dsh: f32(c.dsh) },
+        { dxh: f32(ref.dxh), ds: f32(ref.ds), dsh: f32(ref.dsh) });
+    });
+    await runOp('timestep_sin', async () => {
+      const c = fe.timestep_sin;
+      const g = await G.timestepSin(c.t, c.dim, c.flip_sin_to_cos, c.downscale_freq_shift, undefined, {});
+      const ref = CPUE.timestepSinRef(f32(c.t), c.dim, c.flip_sin_to_cos, c.downscale_freq_shift);
+      record('timestep_sin', { y: g.result }, g.info, { y: f32(c.y) }, { y: ref });
+    });
+
+    out.done = true;
+    log(JSON.stringify(out, null, 1));
+  } catch (e) {
+    out.error = String((e && e.stack) || e);
+    out.ok = false;
+    log(JSON.stringify(out, null, 1));
+  }
+})();
+</script>
+</body>
+</html>

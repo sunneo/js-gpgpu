@@ -86,6 +86,12 @@ python -m http.server 8080
 
 **誠實的結論**：加速要工作量夠大。n-body 與矩陣乘在這台機器上有明顯加速；小向量的加法與歸約比 CPU 慢。這個數字只來自一次計時，不是效能保證。
 
+## 擴散轉換器的反向與時間步嵌入（1.3.0 驗證紀錄）
+
+- `ops/nn_bwd_gpu.js`：反向核心（線性、SiLU、GELU tanh、無仿射 LayerNorm、調變、非因果多頭注意力）與正弦時間步嵌入的 WGSL 版本。
+- 驗證：`node ops/nn_bwd_gpu_test.js`（靜態綁定檢查＋CPU 退路對 PyTorch）；Chrome 實機 `examples/nn_bwd_gpu/index.html`，七個 op 全部在 WGSL（layer＝T1）執行、對 PyTorch 逐元素通過（最大絕對誤差 1.8e-6 以內，時間步嵌入 6.1e-5）。
+- 未量：效能（沒有計時數字）；整步訓練的 GPU 版尚未做。
+
 ## 範圍與目前能力
 
 - 基礎層（core）：WebGPU 裝置、管線、緩衝區池、核函式選擇與競速、KIR。

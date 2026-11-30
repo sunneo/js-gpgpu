@@ -1,5 +1,16 @@
 # 變更記錄
 
+## 1.3.0
+
+- 新增 `ops/nn_bwd_gpu.js`：反向核心的 WebGPU（WGSL）版本，與 `ops/nn_bwd.js` 同介面（多一個 opts）：
+  - 線性層反向（`linearBwd`：dx、dW、db 各一個著色器）、SiLU 反向、GELU（tanh）反向、無仿射 LayerNorm 反向、調變反向（dxh 逐元素；ds、dsh 每個批次×通道一個工作項）、非因果多頭注意力反向（dq 一個著色器；dk、dv 一個著色器，各工作項自行重算 softmax 統計量，不回讀中間結果）。
+  - 正弦時間步嵌入的 WebGPU 版（`timestepSin`，與 `ops/nn_extra.js` 的 `timestepSinRef` 同式，f32 計算）。
+- 新增 `ops/nn_bwd_gpu_test.js`（node）：靜態檢查每個著色器宣告的綁定都有被使用、綁定索引連續；並測 CPU 退路（node 沒有 WebGPU）對 PyTorch fixture 的數值。
+- 新增 `examples/nn_bwd_gpu/index.html`（Chrome 實機頁面測試）：七個 op 的 WebGPU 核心逐元素對 PyTorch autograd（`tools/nn_bwd_fixture.json`、`tools/nn_extra_fixture.json`）與 CPU 參考版，全部 layer＝T1 且通過。
+  - 實測（Chrome，WGSL 實際執行，對 PyTorch 的最大絕對誤差）：linear 反向 4.8e-7、SiLU 反向 4.8e-7、GELU 反向 1.8e-6、LayerNorm 反向 1.2e-7、注意力反向 3.6e-7、調變反向 0、時間步嵌入 6.1e-5。
+  - 門檻：絕對 1e-4 + 相對 1e-4（與 `examples/nn_extra_gpu` 相同）。
+- 未做（不在本版）：線性層前向經矩陣乘（`mm_ops`）的接線、整步訓練（前向＋損失＋反向＋AdamW 一次提交）的 GPU 版、與 CPU 版逐步比較與計時。這些沒有量測，不宣稱。
+
 ## 1.2.0
 
 - 新增 `ops/nn_extra_gpu.js`：上述運算的 WebGPU（WGSL）核心：無仿射 LayerNorm、GELU tanh、偏置加法、非因果多頭注意力；沒有 WebGPU 時退回 CPU 參考版並寫明原因。
