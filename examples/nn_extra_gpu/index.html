@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>nn_extra WebGPU 核心驗證</title>
+</head>
+<body>
+<h1>nn_extra WebGPU 核心驗證</h1>
+<p>逐元素比對：WebGPU 核心 vs PyTorch 期望值（tools/nn_extra_fixture.json）與 CPU 參考版（ops/nn_extra.js）。門檻：絕對 1e-4 + 相對 1e-4（float32 GPU）。</p>
+<pre id="out">執行中…</pre>
+<script>
+// 極簡模組載入器：UMD／CommonJS 檔案（與 node 相同的 require 語意，只支援相對路徑）。
+// 先把整個相依圖抓下來（非同步），再同步求值（require 必須同步）。
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url)).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  // eslint-disable-next-line no-new-func
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) {
+  await prefetchMod(url);
+  return evalMod(url);
+}
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, results: {}, ok: true };
+  const log = (s) => { document.getElementById('out').textContent = s; };
+  try {
+    const base = location.href;
+    const fx = await (await fetch('../../tools/nn_extra_fixture.json')).json();
+    const nnOps = await loadMod(new URL('../../ops/nn_ops.js', base).href);
+    const CPU = await loadMod(new URL('../../ops/nn_extra.js', base).href);
+    const G = await loadMod(new URL('../../ops/nn_extra_gpu.js', base).href);
+    globalThis.__nnOps = nnOps;
+    const f32 = (a) => Float32Array.from(a);
+    const cmp = (got, want) => {
+      let worstAbs = 0, worstRel = 0, bad = 0;
+      for (let i = 0; i < want.length; i++) {
+        const err = Math.abs(got[i] - want[i]);
+        worstAbs = Math.max(worstAbs, err);
+        worstRel = Math.max(worstRel, err / Math.max(1e-12, Math.abs(want[i])));
+        if (err > 1e-4 + 1e-4 * Math.abs(want[i])) bad++;
+      }
+      return { max_abs: worstAbs, max_rel: worstRel, bad };
+    };
+    const run = async (name, gpuCall, cpuCall, want) => {
+      const g = await gpuCall();
+      const gotGpu = g.result;
+      const layer = g.info.layer, reason = g.info.reason;
+      const cpuVals = cpuCall();
+      const r = { layer, reason: layer === 'T1' ? '' : reason, vs_torch: cmp(gotGpu, want), vs_cpu_ref: cmp(gotGpu, cpuVals) };
+      r.pass = layer === 'T1' && r.vs_torch.bad === 0 && r.vs_cpu_ref.bad === 0;
+      out.results[name] = r;
+      if (!r.pass) out.ok = false;
+      log(JSON.stringify(out, null, 1));
+    };
+    const L = fx.layer_norm_noaffine;
+    await run('layer_norm_noaffine', () => G.layerNormNoAffine(f32(L.x), L.T, L.D, L.eps),
+      () => CPU.layerNormNoAffineRef(f32(L.x), L.T, L.D, L.eps), f32(L.y));
+    const Gl = fx.gelu_tanh;
+    await run('gelu_tanh', () => G.geluTanh(f32(Gl.x)), () => CPU.geluTanhRef(f32(Gl.x)), f32(Gl.y));
+    const Ab = fx.add_bias;
+    await run('add_bias', () => G.addBias(f32(Ab.x), Ab.R, Ab.C, f32(Ab.b)),
+      () => CPU.addBiasRef(f32(Ab.x), Ab.R, Ab.C, f32(Ab.b)), f32(Ab.y));
+    const M = fx.mha_noncausal;
+    await run('mha_noncausal', () => G.mhaNoncausal(f32(M.q), f32(M.k), f32(M.v), M.T, M.H, M.hd),
+      () => CPU.mhaNoncausalRef(f32(M.q), f32(M.k), f32(M.v), M.T, M.H, M.hd), f32(M.y));
+    out.done = true;
+    log(JSON.stringify(out, null, 1));
+  } catch (e) {
+    out.error = String((e && e.stack) || e);
+    out.ok = false;
+    log(JSON.stringify(out, null, 1));
+  }
+})();
+</script>
+</body>
+</html>

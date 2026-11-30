@@ -1,5 +1,11 @@
 # 變更記錄
 
+## 1.2.0
+
+- 新增 `ops/nn_extra_gpu.js`：上述運算的 WebGPU（WGSL）核心：無仿射 LayerNorm、GELU tanh、偏置加法、非因果多頭注意力；沒有 WebGPU 時退回 CPU 參考版並寫明原因。
+- 新增 `examples/nn_extra_gpu/index.html`（Chrome 實機頁面測試）：四個 WebGPU 核心逐元素對 PyTorch 期望值與 CPU 參考版，實測全數通過（最大誤差約 3e-7；每個結果都標明實際執行層為 T1＝WGSL）。
+- 實測環境：Chrome 158，轉接器 nvidia，架構 kepler（設備名未回報，GT 720 為推定，尚未以設備名確認）。
+
 ## 1.1.0
 
 - 新增 `ops/nn_extra.js`（CPU 參考實作，Float64 中間計算，輸出 Float32Array）：
