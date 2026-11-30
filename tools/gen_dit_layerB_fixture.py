@@ -57,7 +57,8 @@ acts["out"] = y.clone()
 
 
 def flat(t_):
-    return {"shape": list(t_.shape), "data": t_.detach().reshape(-1).double().tolist()}
+    # 寫成 8 位有效數字（相對誤差約 5e-9，遠小於比對門檻 1e-4），讓 fixture 保持數百 KB
+    return {"shape": list(t_.shape), "data": [float("%.8g" % v) for v in t_.detach().reshape(-1).double().tolist()]}
 
 
 out = {"generator": "torch %s + diffusers DiTTransformer2DModel（隨機初始化，seed 0，參數 N(0, 0.05²)）" % torch.__version__,
@@ -70,4 +71,36 @@ for name, p in model.state_dict().items():
 out["weights"]["pos_embed.pos_embed"] = flat(model.pos_embed.pos_embed)
 for name, a in acts.items():
     out["acts"][name] = flat(a)
+# ---- 損失：加噪（DDPMScheduler.add_noise）→ 模型 → MSE(ε̂, ε)，與 diffusers 訓練迴圈相同的式子 ----
+from diffusers import DDIMScheduler, DDPMScheduler  # noqa: E402
+
+sched_train = DDPMScheduler(num_train_timesteps=1000, beta_schedule="linear", prediction_type="epsilon")
+clean = torch.randn(B, 3, 16, 16) * 0.5
+eps_loss = torch.randn(B, 3, 16, 16)
+t_loss = torch.tensor([37, 812], dtype=torch.long)
+with torch.no_grad():
+    noisy = sched_train.add_noise(clean, eps_loss, t_loss)
+    pred = model(noisy, t_loss, class_labels=labels).sample
+    loss = torch.nn.functional.mse_loss(pred.float(), eps_loss.float())
+out["loss"] = {"clean": flat(clean), "eps": flat(eps_loss), "t": t_loss.tolist(), "noisy": flat(noisy),
+               "pred": flat(pred), "value": float(loss.item())}
+
+# ---- DDIM 取樣（η＝0，4 步）：每一步的 x 與 torch 的排程器輸出 ----
+sched_ddim = DDIMScheduler(num_train_timesteps=1000, beta_schedule="linear", prediction_type="epsilon", clip_sample=False)
+sched_ddim.set_timesteps(4)
+x_T = torch.randn(B, 3, 16, 16)
+xs = [x_T.clone()]
+ts_used = []
+x = x_T.clone()
+with torch.no_grad():
+    for t_ in sched_ddim.timesteps:
+        ts_used.append(int(t_))
+        tt = torch.full((B,), int(t_), dtype=torch.long)
+        eps_hat = model(x, tt, class_labels=labels).sample
+        x = sched_ddim.step(eps_hat, t_, x, eta=0.0).prev_sample
+        xs.append(x.clone())
+out["ddim"] = {"num_steps": 4, "timesteps": ts_used, "alphas_cumprod": sched_ddim.alphas_cumprod.double().tolist(),
+               "final_alpha_cumprod": float(sched_ddim.final_alpha_cumprod),
+               "x_T": flat(x_T), "x_after_step": [flat(v) for v in xs[1:]], "x_final": flat(x)}
+
 json.dump(out, sys.stdout)
