@@ -3,7 +3,8 @@
 用法（需要裝有 torch 與 diffusers 的 python，例如 E:\\Temp\\fa-diffusers-env）：
   python tools/gen_dit_layerB_fixture.py > tools/dit_layerB_fixture.json
 
-模型：diffusers.DiTTransformer2DModel 小版本（4 頭、每頭 16 維、3 層、patch 2、16×16×3、類別 42 個），隨機初始化（seed 0），eval 模式。
+模型：diffusers.DiTTransformer2DModel 縮小版（2 頭、每頭 8 維，即 d＝16；2 層、patch 2、16×16×3、類別 42 個），隨機初始化（seed 0），eval 模式。
+縮小的原因：fixture 要放進 git，原本 d＝64 的版本是 7.4MB；縮到 d＝16 後是數百 KB。這個縮小版只比對運算的正確性，不代表實驗尺寸。
 輸出：全部權重（扁平列表＋形狀）、輸入、以及每一層的輸出（hook 取得），JS 端逐層比對。
 前饋寬度：diffusers 預設 4 倍（F＝4·d）。
 """
@@ -17,8 +18,8 @@ from diffusers import DiTTransformer2DModel
 torch.manual_seed(0)
 NUM_CLASSES = 42
 model = DiTTransformer2DModel(
-    num_attention_heads=4, attention_head_dim=16, in_channels=3, out_channels=3,
-    num_layers=3, dropout=0.0, attention_bias=True, sample_size=16, patch_size=2,
+    num_attention_heads=2, attention_head_dim=8, in_channels=3, out_channels=3,
+    num_layers=2, dropout=0.0, attention_bias=True, sample_size=16, patch_size=2,
     activation_fn="gelu-approximate", num_embeds_ada_norm=NUM_CLASSES, norm_type="ada_norm_zero",
     norm_elementwise_affine=False, norm_eps=1e-5,
 )
@@ -60,7 +61,7 @@ def flat(t_):
 
 
 out = {"generator": "torch %s + diffusers DiTTransformer2DModel（隨機初始化，seed 0，參數 N(0, 0.05²)）" % torch.__version__,
-       "config": {"num_heads": 4, "head_dim": 16, "num_layers": 3, "in_channels": 3, "out_channels": 3,
+       "config": {"num_heads": 2, "head_dim": 8, "num_layers": 2, "in_channels": 3, "out_channels": 3,
                   "patch": 2, "H": 16, "W": 16, "num_classes": NUM_CLASSES, "eps_norm": 1e-5, "eps_out": 1e-6},
        "weights": {}, "input": {"x": flat(x), "t": t.tolist(), "labels": labels.tolist()}, "acts": {}}
 for name, p in model.state_dict().items():
