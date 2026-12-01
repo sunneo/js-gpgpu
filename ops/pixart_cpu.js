@@ -107,7 +107,10 @@
   //   pos_embed（PatchEmbed）→ adaln_single（時間步＋AdaLayerNormSingle）→ caption_projection（文字）
   //   → transformer_blocks（BasicTransformerBlock，ada_norm_single）→ norm_out＋scale_shift_table → proj_out
   function forward(W, xTok, toks, t) {
-    const D = W.D, N = W.N, pd = W.pd, H = W.heads, hd = W.hd, L = W.L, Lt = toks.length;
+    const D = W.D, N = W.N, pd = W.pd, H = W.heads, hd = W.hd, L = W.L;
+    // 空 caption（沒有位元組詞元）用可學習的 null 嵌入當作長度 1 的文字序列（對應 PixArt 原作的無條件嵌入；與 diffusers 的偏離見 CHANGELOG）
+    const useNull = toks.length === 0, Lt = useNull ? 1 : toks.length;
+    if (useNull && !W.null_emb) throw new Error('空 caption 需要 W.null_emb（文字 null 嵌入）');
     const C = {};
     C.xTok = Float64Array.from(xTok); C.toks = toks.slice(); C.t = t;
     // 1. patch 嵌入＋固定位置
@@ -123,8 +126,10 @@
     C.sE = silu(C.e);
     C.six = linear(C.sE, 1, D, W.ada_W, W.ada_b, 6 * D);
     // 3. 文字：嵌入表列 → Linear → GELU(tanh) → Linear
+    C.useNull = useNull;
     C.er = new Float64Array(Lt * D);
-    for (let j = 0; j < Lt; j++) for (let d = 0; d < D; d++) C.er[j * D + d] = W.emb_table[toks[j] * D + d];
+    if (useNull) { for (let d = 0; d < D; d++) C.er[d] = W.null_emb[d]; }
+    else for (let j = 0; j < Lt; j++) for (let d = 0; d < D; d++) C.er[j * D + d] = W.emb_table[toks[j] * D + d];
     C.c1 = linear(C.er, Lt, D, W.cap_lin1_W, W.cap_lin1_b, D);
     C.g2 = geluTanh(C.c1);
     C.text = linear(C.g2, Lt, D, W.cap_lin2_W, W.cap_lin2_b, D);

@@ -247,9 +247,13 @@
     r = linBwd(dtext, Lt, D, C.g2, D, W.cap_lin2_W); acc(G.cap_lin2_W, r.dW); acc(G.cap_lin2_b, r.db);
     const dc1 = geluBwd(r.dX, C.c1);
     r = linBwd(dc1, Lt, D, C.er, D, W.cap_lin1_W); acc(G.cap_lin1_W, r.dW); acc(G.cap_lin1_b, r.db);
-    for (let j = 0; j < Lt; j++) {
-      const tok = C.toks[j];
-      for (let d = 0; d < D; d++) G.emb_table[tok * D + d] += r.dX[j * D + d];
+    if (C.useNull) {
+      for (let d = 0; d < D; d++) G.null_emb[d] += r.dX[d];
+    } else {
+      for (let j = 0; j < Lt; j++) {
+        const tok = C.toks[j];
+        for (let d = 0; d < D; d++) G.emb_table[tok * D + d] += r.dX[j * D + d];
+      }
     }
     // six＝Linear(sE)（ada），sE＝SiLU(e)
     r = linBwd(dsix, 1, 6 * D, C.sE, D, W.ada_W); acc(G.ada_W, r.dW); acc(G.ada_b, r.db);

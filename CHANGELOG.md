@@ -1,5 +1,12 @@
 # 變更記錄
 
+## 1.7.0
+
+- 空 caption 的文字條件：新增可學習的 null 嵌入（`W.null_emb`，載入鍵 `text_null_emb`，可選）。空 caption 時以它作為長度 1 的文字序列進入交叉注意力；沒有載入 null 嵌入時，空 caption 會報錯，不默默使用零。
+  - 偏離 diffusers：diffusers 0.35.2 的 PixArtTransformer2DModel 本身沒有此參數（無條件嵌入屬於 PixArt 原作的訓練流程，本專案只依其設計描述實作，尚未對照原作程式碼）。此參數不在 diffusers state_dict 內，是本專案新增。
+  - 實測：梯度對中央有限差分最大相對誤差 7.9e-8（門檻 1e-6，ops/pixart_null_test.js）；反載入後保留該鍵；缺值時報錯。
+- 文字詞元的偏離（與 diffusers 不同，尚未改動 CPU 版的詞元來源）：產品改用位元組詞元（沿用產品現有 caption，最多 24）後接 caption 投影，取代 PixArt 原作的 T5 文字編碼器；若要完全對齊原作，之後換成文字編碼器。
+
 ## 1.6.0
 
 - 移植自 diffusers v0.35.2（huggingface/diffusers，Apache-2.0）的文字條件 PixArt 模型與訓練／取樣元件，**CPU 參考（Float64）完整版**：前向（ops/pixart_cpu.js）、反向（ops/pixart_grad.js）、AdamW、EMAModel、DDPM 排程與 add_noise、DDPM 祖先取樣的一步、DDIM 取樣（ops/pixart_train.js）；state_dict 載入與反載入（ops/pixart_load.js）。每個函式檔頭或旁註標出對應的 diffusers 模組與函式。

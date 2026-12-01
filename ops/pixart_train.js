@@ -19,6 +19,7 @@
     const out = [];
     const top = ['pe_W', 'pe_b', 't_lin1_W', 't_lin1_b', 't_lin2_W', 't_lin2_b', 'ada_W', 'ada_b', 'cap_lin1_W', 'cap_lin1_b', 'cap_lin2_W', 'cap_lin2_b', 'emb_table', 'norm_out_sst', 'proj_out_W', 'proj_out_b'];
     top.forEach((k) => out.push(W[k]));
+    if (W.null_emb) out.push(W.null_emb);   // 只有載入了 null 嵌入才是可訓練葉（舊 fixture 沒有）
     W.blocks.forEach((b) => { ['sst', 'a1_q_W', 'a1_q_b', 'a1_k_W', 'a1_k_b', 'a1_v_W', 'a1_v_b', 'a1_o_W', 'a1_o_b',
       'a2_q_W', 'a2_q_b', 'a2_k_W', 'a2_k_b', 'a2_v_W', 'a2_v_b', 'a2_o_W', 'a2_o_b', 'ff1_W', 'ff1_b', 'ff2_W', 'ff2_b'].forEach((k) => out.push(b[k])); });
     return out;

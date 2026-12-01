@@ -52,6 +52,8 @@
     W.cap_lin2_W = arr('caption_projection.linear_2.weight', [D, D]);
     W.cap_lin2_b = arr('caption_projection.linear_2.bias', [D]);
     W.emb_table = arr('text_emb.weight', [meta.vocab || 13, D]);
+    // 空 caption 的 null 嵌入（可選；本專案的偏離，見 ops/pixart_cpu.js）
+    if (sd['text_null_emb']) W.null_emb = arr('text_null_emb', [D]);
     W.norm_out_sst = arr('scale_shift_table', [2, D]);
     W.proj_out_W = arr('proj_out.weight', [pd, D]);
     W.proj_out_b = arr('proj_out.bias', [pd]);
@@ -98,6 +100,7 @@
     put('caption_projection.linear_2.weight', [D, D], W.cap_lin2_W);
     put('caption_projection.linear_2.bias', [D], W.cap_lin2_b);
     put('text_emb.weight', [W.vocab || 13, D], W.emb_table);
+    if (W.null_emb) put('text_null_emb', [D], W.null_emb);
     put('scale_shift_table', [2, D], W.norm_out_sst);
     put('proj_out.weight', [pd, D], W.proj_out_W);
     put('proj_out.bias', [pd], W.proj_out_b);
