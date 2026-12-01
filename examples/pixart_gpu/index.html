@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PixArt 移植 WebGPU 前向驗證</title>
+</head>
+<body>
+<h1>PixArt 移植 WebGPU 前向驗證</h1>
+<p>移植自 diffusers v0.35.2 的 PixArt：WebGPU 整模型前向（ops/pixart_gpu.js，f32）對 CPU 移植版（ops/pixart_cpu.js，Float64）與 diffusers 的輸出（tools/pixart_fixture.json）逐元素比對。門檻：絕對 1e-3 + 相對 1e-3（f32）。</p>
+<pre id="out">執行中…</pre>
+<script>
+// 極簡模組載入器：UMD／CommonJS 檔案（與 node 相同的 require 語意，只支援相對路徑）。
+// 先把整個相依圖抓下來（非同步），再同步求值（require 必須同步）。
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url)).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  // eslint-disable-next-line no-new-func
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) {
+  await prefetchMod(url);
+  return evalMod(url);
+}
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, results: {}, ok: true };
+  const log = (s) => { document.getElementById('out').textContent = s; };
+  try {
+    const base = location.href;
+    const fx = await (await fetch('../../tools/pixart_fixture.json')).json();
+    const nnOps = await loadMod(new URL('../../ops/nn_ops.js', base).href);
+    globalThis.__nnOps = nnOps;
+    const PX = await loadMod(new URL('../../ops/pixart_cpu.js', base).href);
+    const LD = await loadMod(new URL('../../ops/pixart_load.js', base).href);
+    const PG = await loadMod(new URL('../../ops/pixart_gpu.js', base).href);
+    const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('沒有 WebGPU 配接器');
+    const dev = await adapter.requestDevice();
+    out.adapter = (adapter.info && (adapter.info.vendor + ' ' + adapter.info.architecture + ' ' + adapter.info.description)) || 'unknown';
+    const sd = fx.state_dict;
+    const W = LD.loadPixart(sd, { D: fx.D, heads: fx.heads, hd: fx.hd, L: fx.L, C: fx.C, P: fx.P, N: fx.N, vocab: 13, pos: sd['pos_embed.pos_embed'].data });
+    let seed = 12345; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    W.null_emb = Float64Array.from({ length: W.D }, () => 0.5 * (rnd() - 0.5));
+    const cmp = (got, want) => { let ma = 0, mr = 0, bad = 0; for (let i = 0; i < want.length; i++) { const e = Math.abs(got[i] - want[i]); ma = Math.max(ma, e); mr = Math.max(mr, e / Math.max(1e-12, Math.abs(want[i]))); if (e > 1e-3 + 1e-3 * Math.abs(want[i])) bad++; } return { max_abs: ma, max_rel: mr, bad }; };
+    const xTok = Float64Array.from(fx.x_tok);
+    const cases = { with_text: fx.toks, empty_null: [] };
+    for (const [name, toks] of Object.entries(cases)) {
+      for (const t of [fx.t, 0, 97]) {
+        const cpu = PX.forward(W, xTok, toks, t).eps;
+        const g = await PG.forward(dev, W, xTok, toks, t);
+        const r = { vs_cpu: cmp(g.eps, cpu) };
+        if (name === 'with_text' && t === fx.t) r.vs_diffusers = cmp(g.eps, Float64Array.from(fx.ref.eps_tok));
+        r.pass = r.vs_cpu.bad === 0 && (!r.vs_diffusers || r.vs_diffusers.bad === 0) && g.eps.every(Number.isFinite);
+        out.results[name + '_t' + t] = r; if (!r.pass) out.ok = false;
+        log(JSON.stringify(out, null, 1));
+      }
+    }
+    out.done = true; log(JSON.stringify(out, null, 1));
+  } catch (e) { out.error = String((e && e.stack) || e); out.ok = false; log(JSON.stringify(out, null, 1)); }
+})();
+</script>
+</body>
+</html>

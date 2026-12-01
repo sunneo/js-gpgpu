@@ -1,5 +1,12 @@
 # 變更記錄
 
+## 1.9.0
+
+- 新增 `ops/pixart_gpu.js`：PixArt 移植（移植自 diffusers v0.35.2）的 **WebGPU 整模型前向**（WGSL，f32）：linear、silu、modulate、gate_residual、add、非因果注意力（自注意力與交叉注意力，Tq≠Tk）新核心；LayerNorm（無仿射）與 GELU(tanh) 重用 `nn_extra_gpu` 已驗證的核心。結構與 `pixart_cpu.js` 的 forward 相同；每個運算之間資料回到 CPU（先求正確，未合併提交、權重未常駐）。
+- **真 Chrome 實測**（Intel Xe-LPG，WebGPU；`examples/pixart_gpu/index.html`，本機靜態伺服器）：同權重同輸入，GPU（f32）對 CPU 移植版（Float64）最大絕對誤差 3.0e-7、最大相對誤差 4.3e-5（有文字與空 caption null 嵌入，t＝0、37、97 共 6 組）；對 diffusers 輸出（pixart_fixture）最大絕對誤差 3.0e-7。頁面門檻絕對 1e-3＋相對 1e-3，6 組皆通過（0 個超標）。
+- 未做：GPU 反向、AdamW、EMA（所以產品還不能用 GPU 訓練，也還沒有「GPU 移植版」選項）；效能未量（每運算回讀，預期很慢）。
+- 偏離：f32 運算（CPU 移植版為 Float64）；其餘同 1.8.0 偏離清單。
+
 ## 1.8.0
 
 - 新增 `ops/pixart_init.js`：移植自 diffusers v0.35.2 的位置表 `get_2d_sincos_pos_embed`（PatchEmbed 的呼叫參數：grid＝邊長/patch、base_size＝grid、interpolation_scale＝max(邊長//64, 1)）與 PixArtTransformer2DModel 的初始化（torch 預設 Linear／Conv2d：U(±1/√fan_in)，scale_shift_table：randn/√D；diffusers 的這個類別沒有 adaLN 零初始化）。位置表不再需要呼叫端提供。
