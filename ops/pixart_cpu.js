@@ -1,22 +1,26 @@
 'use strict';
-// PixArt 風格文字條件 DiT 的 CPU 參考（Float64 全程計算）。結構與 diffusers 的 PixArtTransformer2DModel（0.35.2）相同：
-//   patch 卷積（以矩陣乘實作）＋固定位置嵌入（由 diffusers 的緩衝區給定）
-//   時間步：正弦（256 維，flip_sin_to_cos，downscale 0）→ Linear → SiLU → Linear＝e；six＝Linear(SiLU(e))（6D）
-//   文字：嵌入表（13×D）→ Linear → GELU(tanh) → Linear（caption projection）
-//   區塊：ada_norm_single（每區塊 scale_shift_table＋six 分成 shift/scale/gate 各兩組）
-//     自注意力（非因果，有偏置）→ 門控殘差；交叉注意力（q 來自影像、k/v 來自文字，無正規化）→ 殘差；
-//     LayerNorm（無仿射，eps 1e-6）→ 調變 → FFN（Linear → GELU(tanh) → Linear）→ 門控殘差
-//   輸出：scale_shift_table＋e 得 shift/scale → LayerNorm → 調變 → Linear 到 p·p·C
-// token 排列與 diffusers 相同：token n＝py·(W/p)＋px；pd 的順序 (ph·p＋pw)·C＋c。
-// 權重格式：PyTorch 的 (out, in) 列主序；期望值與權重見 tools/gen_pixart_fixture.py 產生的 tools/pixart_fixture.json。
-// 注意：這裡的模型規模由 fixture 決定（D＝16、2 頭、2 區塊）；沒有反向、WGSL、訓練迴圈，那些是之後的工作。
+// 移植自 diffusers v0.35.2 的 PixArtTransformer2DModel（huggingface/diffusers，Apache-2.0）。
+// 來源（模組路徑）與對應：
+//   前向本體：models/transformers/pixart_transformer_2d.py  PixArtTransformer2DModel.forward
+//   區塊：    models/attention.py  BasicTransformerBlock.forward（norm_type＝ada_norm_single 分支）
+//   注意力：  models/attention_processor.py（AttnProcessor2_0：縮放點積，縮放 1/√hd，非因果）
+//   patch 嵌入與時間步：models/embeddings.py  PatchEmbed.forward、Timesteps（flip_sin_to_cos、downscale 0、256 維）、
+//            TimestepEmbedding（linear_1 → SiLU → linear_2）、PixArtAlphaTextProjection（linear_1 → GELU(tanh) → linear_2）
+//   AdaLayerNormSingle：models/normalization.py（SiLU → Linear 到 6D）
+//   FeedForward：models/attention.py（GELU approximate="tanh"）
+// 與 diffusers 的已知差異（逐項列出）：
+//   1. 時間步正弦在 Float64 計算（diffusers 的 Timesteps 用 float32）。差異約 1e-8 級（fixture 檢查 e_sin 差 3.6e-15 是對 Float64 手算式，另外對 diffusers 的 float32 路徑只允許 1e-5）。
+//   2. 位置表 pos_embed.pos_embed 由呼叫端提供（diffusers 以 get_2d_sincos_pos_embed 算出、存為非持久緩衝區）；尚未移植 get_2d_sincos_pos_embed。
+//   3. 只實作前向；沒有 dropout（diffusers 的訓練模式 dropout 為 0）、沒有 attention_mask、沒有 gradient checkpointing。
+// 資料排列：token n＝py·(W/p)＋px；pd 的順序 (ph·p＋pw)·C＋c（與 diffusers 的 unpatchify 相同）。權重為 PyTorch 的 (out, in) 列主序。
+// 權重載入：ops/pixart_load.js（diffusers state_dict 鍵名 → 參數）。期望值與權重來源：tools/gen_pixart_fixture.py。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.FaPixartCpu = factory();
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // Y[r, o] = Σ_i X[r, i]·W[o, i] + b[o]；X 為 R×Din，W 為 Dout×Din
+  // 對應 torch.nn.functional.linear（nn.Linear）：Y[r, o] = Σ_i X[r, i]·W[o, i] + b[o]；X 為 R×Din，W 為 Dout×Din
   function linear(X, R, Din, W, b, Dout) {
     const Y = new Float64Array(R * Dout);
     for (let r = 0; r < R; r++) for (let o = 0; o < Dout; o++) {
@@ -27,6 +31,7 @@
     return Y;
   }
 
+  // 對應 nn.LayerNorm(normalized_shape, elementwise_affine=False, eps)：有偏變異數；diffusers 的 norm1、norm2、norm_out 都用 eps 1e-6
   function layerNormNoAffine(X, T, D, eps) {
     const Y = new Float64Array(T * D);
     for (let t = 0; t < T; t++) {
@@ -42,6 +47,7 @@
     return Y;
   }
 
+  // 對應 nn.GELU(approximate="tanh")
   function geluTanh(X) {
     const Y = new Float64Array(X.length), c = Math.sqrt(2 / Math.PI);
     for (let i = 0; i < X.length; i++) { const v = X[i]; Y[i] = 0.5 * v * (1 + Math.tanh(c * (v + 0.044715 * v * v * v))); }
@@ -54,6 +60,7 @@
     return Y;
   }
 
+  // 對應 AttnProcessor2_0（scaled_dot_product_attention，非因果，無 mask）；頭依序切分，與 diffusers 的 view(B, -1, heads, hd) 相同
   // 多頭注意力（非因果，query 與 key/value 的長度可以不同）。q：Tq×(H·hd)，k、v：Tk×(H·hd)；縮放 1/√hd。
   function attention(q, Tq, k, v, Tk, H, hd) {
     const D = H * hd, out = new Float64Array(Tq * D), sc = 1 / Math.sqrt(hd), s = new Float64Array(Tk);
@@ -79,6 +86,7 @@
     return out;
   }
 
+  // 對應 models/embeddings.py Timesteps＋get_timestep_embedding（num_channels 256、flip_sin_to_cos＝true、downscale_freq_shift 0、max_period 10000）；Float64（與 diffusers 的差異見檔頭第 1 點）
   // 正弦時間步嵌入（256 維，flip_sin_to_cos＝true：cos 在前、sin 在後；downscale 0）。與 diffusers Timesteps 同式，Float64。
   function timestepSin256(t) {
     const half = 128, out = new Float64Array(256);

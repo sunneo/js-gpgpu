@@ -113,47 +113,20 @@ def main():
         # 完整前向用 diffusers 的 float32 時間步路徑，所以只允許 1e-5 的差（來源：time_proj 的精度）
         assert (out_tok_check - ref_tok).abs().max().item() < 1e-5, "逐步擷取與完整前向不一致"
 
-    # ---- 權重（JS 端的名稱）----
-    pe_W = m.pos_embed.proj.weight.detach().double()          # (D, C, P, P)
-    # 重排成 (D, pd)，pd 的順序 (ph·P＋pw)·C＋c
-    pe_Wt = torch.zeros(D, pd, dtype=torch.float64)
-    for ph in range(P):
-        for pw in range(P):
-            for c in range(C):
-                pe_Wt[:, (ph * P + pw) * C + c] = pe_W[:, c, ph, pw]
+    # ---- 權重：diffusers state_dict（原樣鍵名）＋非持久緩衝區 pos_embed.pos_embed（diffusers 的 PatchEmbed 不把它放進 state_dict）----
+    # JS 端的載入器（ops/pixart_load.js）依 diffusers 的鍵名對應到參數，不靠手寫欄位。
+    sd = {k: {"shape": list(v.shape), "data": flat(v)} for k, v in m.state_dict().items()}
+    sd["text_emb.weight"] = {"shape": list(emb.weight.shape), "data": flat(emb.weight)}   # 本實驗的文字嵌入表（不屬於 PixArt 轉換器）
+    sd["pos_embed.pos_embed"] = {"shape": list(m.pos_embed.pos_embed.shape), "data": flat(m.pos_embed.pos_embed), "persistent": False}
     W_out = {
         "img": flat(img), "x_tok": flat(x_tok), "toks": toks[0].tolist(), "t": int(t[0]),
         "N": N, "pd": pd, "D": D, "heads": HEADS, "hd": HD, "L": LAYERS, "C": C, "P": P, "H": H, "W": W,
-        "pe_W": flat(pe_Wt), "pe_b": flat(m.pos_embed.proj.bias),
-        "pos": flat(m.pos_embed.pos_embed.reshape(N, D)),
-        "t_lin1_W": flat(m.adaln_single.emb.timestep_embedder.linear_1.weight), "t_lin1_b": flat(m.adaln_single.emb.timestep_embedder.linear_1.bias),
-        "t_lin2_W": flat(m.adaln_single.emb.timestep_embedder.linear_2.weight), "t_lin2_b": flat(m.adaln_single.emb.timestep_embedder.linear_2.bias),
-        "ada_W": flat(m.adaln_single.linear.weight), "ada_b": flat(m.adaln_single.linear.bias),
-        "cap_lin1_W": flat(m.caption_projection.linear_1.weight), "cap_lin1_b": flat(m.caption_projection.linear_1.bias),
-        "cap_lin2_W": flat(m.caption_projection.linear_2.weight), "cap_lin2_b": flat(m.caption_projection.linear_2.bias),
-        "emb_table": flat(emb.weight),
-        "norm_out_sst": flat(m.scale_shift_table), "proj_out_W": flat(m.proj_out.weight), "proj_out_b": flat(m.proj_out.bias),
-        "blocks": [],
+        "state_dict": sd,
         "ref": {
             "xpe": flat(xpe.reshape(N, D)), "e_sin": flat(e_sin), "e": flat(e), "six": flat(six), "text": flat(text.reshape(L_TOK, D)),
-            "blk_out": [flat(b.reshape(N, D)) for b in blk_out], "eps_tok": flat(out_tok_check),   # Float64 路徑（與上面的中間值同一套數學）；完整前向用 float32 時間步，差 1e-8 級，另外只做 1e-5 的檢查
+            "blk_out": [flat(b.reshape(N, D)) for b in blk_out], "eps_tok": flat(out_tok_check),
         },
     }
-    for blk in m.transformer_blocks:
-        b = {
-            "sst": flat(blk.scale_shift_table),
-            "a1_q_W": flat(blk.attn1.to_q.weight), "a1_q_b": flat(blk.attn1.to_q.bias),
-            "a1_k_W": flat(blk.attn1.to_k.weight), "a1_k_b": flat(blk.attn1.to_k.bias),
-            "a1_v_W": flat(blk.attn1.to_v.weight), "a1_v_b": flat(blk.attn1.to_v.bias),
-            "a1_o_W": flat(blk.attn1.to_out[0].weight), "a1_o_b": flat(blk.attn1.to_out[0].bias),
-            "a2_q_W": flat(blk.attn2.to_q.weight), "a2_q_b": flat(blk.attn2.to_q.bias),
-            "a2_k_W": flat(blk.attn2.to_k.weight), "a2_k_b": flat(blk.attn2.to_k.bias),
-            "a2_v_W": flat(blk.attn2.to_v.weight), "a2_v_b": flat(blk.attn2.to_v.bias),
-            "a2_o_W": flat(blk.attn2.to_out[0].weight), "a2_o_b": flat(blk.attn2.to_out[0].bias),
-            "ff1_W": flat(blk.ff.net[0].proj.weight), "ff1_b": flat(blk.ff.net[0].proj.bias),
-            "ff2_W": flat(blk.ff.net[2].weight), "ff2_b": flat(blk.ff.net[2].bias),
-        }
-        W_out["blocks"].append(b)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(W_out, f)
     print("wrote", a.out, "bytes", os.path.getsize(a.out), "N", N, "pd", pd, "D", D)

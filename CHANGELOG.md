@@ -1,6 +1,13 @@
 # 變更記錄
 
-## 1.4.0
+## 1.5.0
+
+- 移植自 diffusers v0.35.2 的 PixArtTransformer2DModel（huggingface/diffusers，Apache-2.0）。來源模組與逐項偏離見 `ops/pixart_cpu.js` 檔頭。
+- 新增 `ops/pixart_load.js`：diffusers state_dict（原樣鍵名）→ 參數的載入器，每個張量檢查形狀；patch 卷積權重依 token 排列重排。
+- `ops/pixart_layerB_test.js` 改為經載入器讀取 diffusers state_dict 再比對（不再手寫欄位）。實測：逐層對 diffusers（Float64）最大絕對誤差 5.6e-16（門檻 1e-9）；突變測試（一個權重放大 1%）比對失敗，確認門檻有效。
+- 已知缺口：pos_embed 位置表（diffusers 的非持久緩衝區）仍由呼叫端提供，尚未移植 get_2d_sincos_pos_embed；只有前向，沒有反向與 WGSL 版；沒有整模型損失、一步梯度、DDIM 取樣的對拍。
+
+## 1.4.0（已由 1.5.0 取代其描述）
 
 - 新增 `ops/pixart_cpu.js`：PixArt 風格文字條件 DiT 的 CPU 參考（Float64），**只含前向**：patch 嵌入（矩陣乘）與固定位置、正弦時間步（256 維）、ada_norm_single 調變、文字嵌入表與 caption projection、自注意力、交叉注意力（K/V 來自文字側）、FFN、輸出層。
 - 新增 `tools/gen_pixart_fixture.py`（用 diffusers 0.35.2 的 PixArtTransformer2DModel，權重全部重新隨機，8×8×3、patch 2、D＝16、2 頭、2 區塊、3 個文字詞元）與 `tools/pixart_fixture.json`。
