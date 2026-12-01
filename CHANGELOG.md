@@ -1,5 +1,19 @@
 # 變更記錄
 
+## 1.8.0
+
+- 新增 `ops/pixart_init.js`：移植自 diffusers v0.35.2 的位置表 `get_2d_sincos_pos_embed`（PatchEmbed 的呼叫參數：grid＝邊長/patch、base_size＝grid、interpolation_scale＝max(邊長//64, 1)）與 PixArtTransformer2DModel 的初始化（torch 預設 Linear／Conv2d：U(±1/√fan_in)，scale_shift_table：randn/√D；diffusers 的這個類別沒有 adaLN 零初始化）。位置表不再需要呼叫端提供。
+- 新增 `ops/pixart_init_test.js`：位置表對 diffusers 緩衝區最大誤差 2.96e-8；初始化的名稱與形狀與 diffusers state_dict 相同。分布的統計檢定與「同權重對 python vendored 版」的逐元素對拍在 studio 的 tests/core/diffusion_port_init_test.js、diffusion_port_oracle_test.js。
+- **與 diffusers 的偏離清單（產品路徑，彙整；各項理由見對應檔檔頭）**：
+  1. 文字詞元：位元組詞元（UTF-8，最多 24 個）加 256×D 嵌入表，取代 T5／CLIP 文字編碼器；之後可換文字編碼器（換 `text_emb` 與 caption_channels 即可）。
+  2. 空 caption：可學習的 null 嵌入 `text_null_emb`（長度 1 的序列），PixArt 原作則用文字編碼器對空字串的輸出；兩者都不在 diffusers 的 state_dict 內。
+  3. 初始化：結構與分布一致，亂數不是 torch 的（JS 無法位元相同重現）；逐元素對拍改由 python vendored 版以種子產生權重後匯出載入。
+  4. 時間步正弦以 float32 運算（同 diffusers，殘留差約 1e-8）；DDPM 的 β 在 Float64 計算（diffusers 用 float32）。
+  5. 沒有 dropout（設 0）、沒有 attention_mask（每個樣本各自前向，文字長度可不同）、沒有 gradient checkpointing。
+  6. 產品用 T＝100 的線性排程（資料少、步數少），其餘排程參數照 diffusers（beta_start 1e-4、beta_end 0.02）。
+  7. 梯度裁剪（1.0）、AdamW（wd 0.01）、EMA（decay 0.999，warmup 式）照 diffusers 官方訓練範例；沒用到的嵌入列每步仍參與更新（梯度為零），與 torch 對「grad 為 None 的參數略過」不同。
+  8. 引擎目前是 CPU（Float64，JS）；WGSL 整模型版未完成，產品不使用 WebGPU 跑擴散。
+
 ## 1.7.0
 
 - 空 caption 的文字條件：新增可學習的 null 嵌入（`W.null_emb`，載入鍵 `text_null_emb`，可選）。空 caption 時以它作為長度 1 的文字序列進入交叉注意力；沒有載入 null 嵌入時，空 caption 會報錯，不默默使用零。
