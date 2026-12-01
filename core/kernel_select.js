@@ -321,4 +321,11 @@ function createWinnerCache(opts) {
   };
 }
 
-module.exports = { DEFAULT_CAPS, probeCaps, tierOf, pickVariant, VARIANTS, meets, capsHash, shapeBucket, cacheKey, pickWithCache, medianOf, chooseWinner, raceVariants, createWinnerCache, defaultStorage, WINNER_KEY };
+// 只讀強制覆蓋（不寫回）：raw 是儲存裡的原始字串；壞掉或格式不對就回傳 {}。派發路徑每次都讀，所以不能有寫入副作用。
+function readOverrides(raw) {
+  try {
+    const st = raw ? JSON.parse(raw) : null;
+    return isObj(st) && st.v === WINNER_SCHEMA && isObj(st.overrides) ? Object.assign({}, st.overrides) : {};
+  } catch (_) { return {}; }
+}
+module.exports = { readOverrides, DEFAULT_CAPS, probeCaps, tierOf, pickVariant, VARIANTS, meets, capsHash, shapeBucket, cacheKey, pickWithCache, medianOf, chooseWinner, raceVariants, createWinnerCache, defaultStorage, WINNER_KEY };

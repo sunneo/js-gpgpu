@@ -1,5 +1,13 @@
 # 變更記錄
 
+## 1.12.0
+
+- **矩陣乘的強制指定遵守派發**（`ops/mm_ops.js`）：強制值（窗格寫進 kernel_race 快取的 `overrides.matmul`）優先於競賽勝者與規則；派發路徑每次讀儲存（原始字串沒變就沿用解析結果）。
+  - 強制不適用（例如 K 不是 4 的倍數時的 `mm_vec4_f32`）、不認得、或 gpu_core 沒有對應核心（只有 `mm_vec4_f32`、`mm_tiled_f32` 有）時忽略，原因由 `matmulForceStatus()` 回報，改用這個形狀的勝者或規則。
+  - 新增匯出：`runtimeWinnerFor`、`matmulForceStatus`、`setOverrideStorage`（測試用）、`forcedOverrides`；`core/kernel_select.js` 新增只讀的 `readOverrides(raw)`。`pickMatmulKernel` 沒給 `o.overrides` 時讀儲存的強制值。
+- 測試：`ops/mm_force_test.js` 11 項通過（node，假儲存）。`node tests/run.js`：83／84 通過，唯一失敗為既有的 `opencl/clc_js_test.js`（改版前即失敗，本版未動）。
+- **未量測**：真 Chrome、真桌面版的派發（強制後實際派發的核心 id）不在這個倉庫量測；由 FloatingAssistant 的桌面評估驗證。
+
 ## 1.11.0
 
 - 新增 `ops/pixart_gpu_fast.js`：PixArt 移植的 WebGPU 訓練步**第二版**——整步一次提交、狀態常駐 GPU（取代 1.10.0 每個運算一次派發＋回讀的版本；`pixart_gpu.js` 保留為參考）。

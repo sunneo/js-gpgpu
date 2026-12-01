@@ -25,17 +25,47 @@ let ADAPTER = 'unknown';         // adapter 描述＋驅動／瀏覽器版本（
 function setMatmulCaps(caps, adapterDesc) { CAPS = caps || null; ADAPTER = adapterDesc || 'unknown'; }
 function setMatmulWinners(entries) { WINNERS.clear(); (entries || []).forEach((e) => { if (e && e.key && e.value) WINNERS.set(e.key, e.value); }); }
 const WINNER_STORE = { get: (key) => (WINNERS.has(key) ? WINNERS.get(key) : null) };
-// pickMatmulKernel(M, K, N, o) → { id, source, reason }；o.kernel 強制指定（同 kernel_select 的 overrides）
+// pickMatmulKernel(M, K, N, o) → { id, source, reason }。o.kernel 強制（同 kernel_select 的 overrides）；沒給 o.overrides 時用儲存裡的強制覆蓋。
 function pickMatmulKernel(M, K, N, o) {
   const opts = o || {};
-  const overrides = opts.kernel ? { matmul: opts.kernel } : (opts.overrides || null);
+  const overrides = opts.kernel ? { matmul: opts.kernel } : (opts.overrides || forcedOverrides());
   return KS.pickWithCache('matmul', { M: M, K: K, N: N }, CAPS, overrides, WINNER_STORE, ADAPTER);
 }
 
-// 接到 runtime 矩陣乘（O14b）：只有真的有競賽勝者（pickWithCache 的 source 為 'tuned'）才回傳變體 id；否則 null，gpu_core 走規則預設。
+// 強制覆蓋的來源：窗格（kernel_race）寫進 KS.WINNER_KEY 那份儲存的 overrides.matmul。派發每次讀；原始字串沒變就沿用上次的解析結果。
+let OV_STORE = undefined, OV_RAW = null, OV_PARSED = {};
+// 測試用：指定儲存（物件有 getItem）；undefined＝瀏覽器的 localStorage（node 沒有就是無強制）
+function setOverrideStorage(st) { OV_STORE = st; OV_RAW = null; OV_PARSED = {}; }
+function forcedOverrides() {
+  const st = OV_STORE === undefined ? KS.defaultStorage() : OV_STORE;
+  let raw = null;
+  try { raw = st ? st.getItem(KS.WINNER_KEY) : null; } catch (_) { raw = null; }
+  if (raw !== OV_RAW) { OV_RAW = raw; OV_PARSED = KS.readOverrides(raw); }
+  return OV_PARSED;
+}
+
+// gpu_core 只有這兩個變體的核心（見 core/gpu_core.js 的 MM_VARIANT_TO_KERNEL）。其他變體的強制與勝者都不會派發，強制時要忽略並回報原因。
+const RUNTIME_KERNELS = { mm_vec4_f32: true, mm_tiled_f32: true };
+// 最近一次派發的強制狀態：{ id, applied, reason }；沒有強制時為 null
+let FORCE_STATUS = null;
+function matmulForceStatus() { return FORCE_STATUS; }
+
+// 接到 runtime 矩陣乘（O14b、O9）：回傳要用的變體 id，或 null（gpu_core 走規則預設）。
+//   1. 強制指定適用、不是 null、且 gpu_core 有對應核心 → 用強制值（強制優先於快取與規則）。
+//   2. 強制不適用／不認得／沒有對應核心 → 忽略，原因寫進 FORCE_STATUS，改用這個形狀的競賽勝者（tuned）。
+//   3. 沒有強制 → 只有競賽勝者（tuned，且有對應核心）才回傳 id。
 function runtimeWinnerFor(M, K, N) {
-  const r = KS.pickWithCache('matmul', { M: M, K: K, N: N }, CAPS, null, WINNER_STORE, ADAPTER);
-  return r && r.source === 'tuned' ? r.id : null;
+  const sh = { M: M, K: K, N: N };
+  const ov = forcedOverrides();
+  const forcedId = ov && ov.matmul ? ov.matmul : null;
+  if (forcedId) {
+    const r = KS.pickWithCache('matmul', sh, CAPS, ov, WINNER_STORE, ADAPTER);
+    if (r.source === 'forced' && RUNTIME_KERNELS[forcedId]) { FORCE_STATUS = { id: forcedId, applied: true, reason: r.reason }; return forcedId; }
+    const why = r.source === 'forced' ? '沒有 gpu_core 對應核心（只支援 mm_vec4_f32、mm_tiled_f32）' : (r.reason || '不適用此形狀或能力不足');
+    FORCE_STATUS = { id: forcedId, applied: false, reason: why };
+  } else FORCE_STATUS = null;
+  const t = KS.pickWithCache('matmul', sh, CAPS, null, WINNER_STORE, ADAPTER);
+  return t && t.source === 'tuned' && RUNTIME_KERNELS[t.id] ? t.id : null;
 }
 MM_TILE.setMatmulWinnerSource(runtimeWinnerFor);
 
@@ -605,4 +635,4 @@ async function startMatmulRaceInner(shapes, o) {
   return out;
 }
 
-module.exports = { setOffloadCrossover, getOffloadStatus, rerunMatmul, getMatmulTuneContext, matmulRef, matmul, matmulIntRef, matmulInt, WGSL_MM_F32, WGSL_MM_F32_TILED, WGSL_MM_F32_VEC4, WGSL_MM_I32, plan, pickMatmulKernel, setMatmulCaps, getMatmulCaps: () => CAPS, setMatmulWinners, raceMatmul, initMatmulTuning, startMatmulRace, calibrateSimple, gateCandidates, estimateMs, flopsOf, SAFE_DISPATCH_MS, REL_SPEED, AUTO_SHAPES, TUNE, measureRoofline, pickBatch, compileFromSamples, pickRooflineIters, gflopsFrom, peakFromEntries, CORE_SAMPLE_MS, ROOF_TARGET_MS, ROOF_ABORT_MS, ROOF_MAX_ITERS, rooflineCalibrate, splitRuns, CORE_SPLIT_MS };
+module.exports = { runtimeWinnerFor, matmulForceStatus, setOverrideStorage, forcedOverrides, setOffloadCrossover, getOffloadStatus, rerunMatmul, getMatmulTuneContext, matmulRef, matmul, matmulIntRef, matmulInt, WGSL_MM_F32, WGSL_MM_F32_TILED, WGSL_MM_F32_VEC4, WGSL_MM_I32, plan, pickMatmulKernel, setMatmulCaps, getMatmulCaps: () => CAPS, setMatmulWinners, raceMatmul, initMatmulTuning, startMatmulRace, calibrateSimple, gateCandidates, estimateMs, flopsOf, SAFE_DISPATCH_MS, REL_SPEED, AUTO_SHAPES, TUNE, measureRoofline, pickBatch, compileFromSamples, pickRooflineIters, gflopsFrom, peakFromEntries, CORE_SAMPLE_MS, ROOF_TARGET_MS, ROOF_ABORT_MS, ROOF_MAX_ITERS, rooflineCalibrate, splitRuns, CORE_SPLIT_MS };
