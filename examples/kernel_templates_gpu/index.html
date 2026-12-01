@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>cudaweb 核心樣板真 GPU 驗證（O14c）</title>
+<!--
+  用途：在真 WebGPU 上驗證 core/kernel_templates.js 產生的 WGSL（reduce、transpose、scan＋add_offsets），
+  逐元素對 CPU 參考比對。判準：reduce 的 max／min 必須逐位相同；sum 與 scan 的誤差不得超過容差（容差寫在各案例）；
+  transpose 必須逐位相同。結果放在 window.__out；畫面上的一行是總結。
+  安全：每個案例只派發一次、尺寸固定且小於 2^20 個元素；裝置遺失（device.lost）後立刻停止，不重試。
+  用法：從 js-gpgpu 根目錄用靜態伺服器開啟 examples/kernel_templates_gpu/index.html。
+  加上 ?time=1 會額外量時間（每個案例 5 次取中位數，牆鐘含讀回，只標這台硬體）。
+-->
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; }
+  #line { font-size: 18px; font-weight: 600; margin: 8px 0; }
+  pre { white-space: pre-wrap; background: rgba(127,127,127,.12); padding: 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div id="line">執行中…</div>
+<pre id="log"></pre>
+<script src="../../core/kernel_templates.js"></script>
+<script>
+(function () {
+  'use strict';
+  var T = self.FaKernelTemplates;
+  var logEl = document.getElementById('log');
+  var lineEl = document.getElementById('line');
+  var out = { done: false, device: null, lost: null, uncaptured: [], cases: [], timing: null, allPass: false };
+  window.__out = out;
+  var wantTime = /[?&]time=1/.test(location.search);
+  function log(s) { logEl.textContent += s + '\n'; }
+  function fail(msg) { out.cases.push({ name: 'setup', pass: false, note: msg }); }
+
+  var device = null, lostFlag = false;
+  var USAGE = {
+    MAP_READ: GPUBufferUsage.MAP_READ, COPY_SRC: GPUBufferUsage.COPY_SRC, COPY_DST: GPUBufferUsage.COPY_DST,
+    UNIFORM: GPUBufferUsage.UNIFORM, STORAGE: GPUBufferUsage.STORAGE
+  };
+  var STORE = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
+
+  function storageFrom(arr) {
+    var f = new Float32Array(arr);
+    var b = device.createBuffer({ size: Math.max(4, f.byteLength), usage: STORE, mappedAtCreation: false });
+    device.queue.writeBuffer(b, 0, f);
+    return b;
+  }
+  function storageEmpty(bytes) { return device.createBuffer({ size: Math.max(4, bytes), usage: STORE }); }
+  function uniformU32(vals) {
+    var u = new Uint32Array(4); for (var i = 0; i < vals.length; i++) u[i] = vals[i];
+    var b = device.createBuffer({ size: 16, usage: USAGE.UNIFORM | USAGE.COPY_DST });
+    device.queue.writeBuffer(b, 0, u);
+    return b;
+  }
+  async function readF32(buf, count) {
+    var rb = device.createBuffer({ size: Math.max(4, count * 4), usage: USAGE.MAP_READ | USAGE.COPY_DST });
+    var enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(buf, 0, rb, 0, Math.max(4, count * 4));
+    device.queue.submit([enc.finish()]);
+    await rb.mapAsync(GPUMapMode.READ);
+    var r = Array.from(new Float32Array(rb.getMappedRange().slice(0, count * 4)));
+    rb.unmap(); rb.destroy();
+    return r;
+  }
+  var pipeCache = {};
+  async function pipelineFor(code, entry) {
+    var key = code;
+    if (pipeCache[key]) return pipeCache[key];
+    var mod = device.createShaderModule({ code: code });
+    var info = await mod.getCompilationInfo();
+    var errs = info.messages.filter(function (m) { return m.type === 'error'; });
+    if (errs.length) throw new Error('WGSL 編譯錯誤：' + errs.map(function (m) { return m.lineNum + ':' + m.linePos + ' ' + m.message; }).join('；'));
+    var p = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'main' } });
+    pipeCache[key] = p;
+    return p;
+  }
+  function dispatch(enc, pipe, entries, gx, gy) {
+    var bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: entries.map(function (e, i) { return { binding: i, resource: { buffer: e } }; }) });
+    var pass = enc.beginComputePass(); pass.setPipeline(pipe); pass.setBindGroup(0, bg); pass.dispatchWorkgroups(gx, gy || 1, 1); pass.end();
+  }
+
+  // ---- reduce（照 gpu_core 的主機流程：每層 g = min(wg, ceil(len/wg)) 直到剩 1 個）----
+  async function gpuReduce(op, arr, wg) {
+    var len = arr.length, cur = storageFrom(arr);
+    while (len > 1) {
+      var g = T.reduceGroups(len, wg);
+      var nb = storageEmpty(g * 4);
+      var pipe = await pipelineFor(T.reduceWgsl(op, wg));
+      var enc = device.createCommandEncoder();
+      dispatch(enc, pipe, [cur, nb, uniformU32([len, g, 0, 0])], g);
+      device.queue.submit([enc.finish()]);
+      cur = nb; len = g;
+    }
+    return (await readF32(cur, 1))[0];
+  }
+  // ---- transpose ----
+  async function gpuTranspose(A, m, n, tile) {
+    var ba = storageFrom(A), bo = storageEmpty(m * n * 4);
+    var pipe = await pipelineFor(T.transposeWgsl(tile));
+    var enc = device.createCommandEncoder();
+    dispatch(enc, pipe, [ba, bo, uniformU32([m, n, 0, 0])], Math.ceil(n / tile), Math.ceil(m / tile));
+    device.queue.submit([enc.finish()]);
+    return readF32(bo, m * n);
+  }
+  // ---- scan：照 gpu_core 的 scanBuf（區塊掃描 → 區塊總和遞迴 → add_offsets），整串記在同一個 encoder ----
+  async function scanEnc(enc, inBuf, n, wg, scanPipe, addPipe) {
+    var nb = Math.ceil(n / wg);
+    var out = storageEmpty(n * 4), bsum = storageEmpty(nb * 4);
+    dispatch(enc, scanPipe, [inBuf, out, bsum, uniformU32([n, 0, 0, 0])], nb);
+    if (nb > 1) {
+      var scanned = await scanEnc(enc, bsum, nb, wg, scanPipe, addPipe);
+      dispatch(enc, addPipe, [out, scanned, uniformU32([n, 0, 0, 0])], nb);
+    }
+    return out;
+  }
+  async function gpuScan(arr, wg) {
+    var n = arr.length, inb = storageFrom(arr);
+    var scanPipe = await pipelineFor(T.scanWgsl(wg));
+    var addPipe = await pipelineFor(T.addOffsetsWgsl(wg));
+    var enc = device.createCommandEncoder();
+    var out = await scanEnc(enc, inb, n, wg, scanPipe, addPipe);
+    device.queue.submit([enc.finish()]);
+    return readF32(out, n);
+  }
+
+  function seeded(n, seed) {
+    var s = (seed >>> 0) || 1, a = new Array(n);
+    for (var i = 0; i < n; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; a[i] = (s / 4294967296) * 2 - 1; }
+    return a;
+  }
+  function maxAbs(a, b) { var m = 0; for (var i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; }
+  function exactEq(a, b) { if (a.length !== b.length) return false; for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; }
+
+  function record(name, pass, extra) {
+    var c = Object.assign({ name: name, pass: pass }, extra || {});
+    out.cases.push(c);
+    log((pass ? '通過 ' : '失敗 ') + name + (extra && extra.note ? '（' + extra.note + '）' : ''));
+  }
+
+  async function runCorrectness(limits) {
+    var caps = { maxInvocations: limits.maxComputeInvocationsPerWorkgroup, maxWgStorage: limits.maxComputeWorkgroupStorageSize };
+    var p = T.pickParams(caps);
+    log('能力：maxInvocations=' + caps.maxInvocations + '，maxWgStorage=' + caps.maxWgStorage + '；選用 wg=' + p.wg + '，分塊=' + p.tile);
+
+    // reduce：多種大小（含非 2 的冪次、跨多層），sum／max／min
+    var sizes = [1, 2, 3, 255, 256, 257, 1000, 4097, 65543, 300001];
+    for (var si = 0; si < sizes.length; si++) {
+      var n = sizes[si], a = seeded(n, 1000 + n);
+      var sumAbs = 0; for (var k = 0; k < n; k++) sumAbs += Math.abs(Math.fround(a[k]));
+      for (var oi = 0; oi < 3; oi++) {
+        var op = ['sum', 'max', 'min'][oi];
+        var got = await gpuReduce(op, a, p.wg);
+        var ref = T.reduceRef(op, a);
+        var pass = op === 'sum' ? Math.abs(got - ref) <= 1e-5 * sumAbs + 1e-6 : got === ref;
+        record('reduce ' + op + ' n=' + n, pass, { got: got, ref: ref, wg: p.wg, note: op === 'sum' ? '誤差 ' + Math.abs(got - ref).toExponential(2) : '逐位相同需要' });
+      }
+    }
+    // transpose：非方陣、非分塊倍數、跨分塊邊界；用 pickParams 的分塊與 8 各跑一次
+    var shapes = [[1, 1], [5, 7], [33, 17], [16, 16], [17, 31], [50, 3], [100, 70], [257, 129]];
+    var tiles = [p.tile, 8];
+    for (var ti = 0; ti < tiles.length; ti++) {
+      for (var sj = 0; sj < shapes.length; sj++) {
+        var m = shapes[sj][0], nn = shapes[sj][1], A = seeded(m * nn, 2000 + m * 7 + nn);
+        var g2 = await gpuTranspose(A, m, nn, tiles[ti]);
+        var r2 = T.transposeRef(A, m, nn);
+        record('transpose tile=' + tiles[ti] + ' ' + m + '×' + nn, exactEq(g2, r2), { note: '逐位相同需要' });
+      }
+    }
+    // scan：跨區塊、需要遞迴（70000、300001）
+    var scanSizes = [1, 5, 255, 256, 257, 300, 70000, 300001];
+    for (var qi = 0; qi < scanSizes.length; qi++) {
+      var sn = scanSizes[qi], sa = seeded(sn, 3000 + sn);
+      var sg = await gpuScan(sa, p.wg);
+      var sr = T.scanRef(sa);
+      var mx = maxAbs(sg, sr), mag = 0; for (var z = 0; z < sr.length; z++) mag = Math.max(mag, Math.abs(sr[z]));
+      record('scan n=' + sn + ' wg=' + p.wg, mx <= 1e-5 * Math.max(1, mag), { note: '最大誤差 ' + mx.toExponential(2) + '，容差 ' + (1e-5 * Math.max(1, mag)).toExponential(2) });
+    }
+  }
+
+  async function runTiming() {
+    // 只量三個核心的代表尺寸；每個 5 次取中位數，牆鐘含讀回（不是純核心時間）
+    function median(xs) { var s = xs.slice().sort(function (a, b) { return a - b; }); return s[s.length >> 1]; }
+    var res = {};
+    var p = T.pickParams({ maxInvocations: device.limits.maxComputeInvocationsPerWorkgroup, maxWgStorage: device.limits.maxComputeWorkgroupStorageSize });
+    var big = seeded(1 << 20, 7);
+    var t = [];
+    for (var i = 0; i < 5; i++) { var t0 = performance.now(); await gpuReduce('sum', big, p.wg); t.push(performance.now() - t0); }
+    res.reduce_sum_1M_ms = median(t);
+    var M = seeded(1024 * 1024, 8); t = [];
+    for (i = 0; i < 5; i++) { var t1 = performance.now(); await gpuTranspose(M, 1024, 1024, p.tile); t.push(performance.now() - t1); }
+    res.transpose_1024x1024_ms = median(t);
+    t = [];
+    for (i = 0; i < 5; i++) { var t2 = performance.now(); await gpuScan(big, p.wg); t.push(performance.now() - t2); }
+    res.scan_1M_ms = median(t);
+    // CPU 參考對照（同一組資料，主執行緒）
+    t = []; for (i = 0; i < 5; i++) { var t3 = performance.now(); T.reduceRef('sum', big); t.push(performance.now() - t3); }
+    res.cpu_reduce_sum_1M_ms = median(t);
+    return res;
+  }
+
+  async function main() {
+    if (!navigator.gpu) { throw new Error('這個瀏覽器沒有 navigator.gpu（WebGPU 不可用）'); }
+    var adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('requestAdapter 回傳 null（沒有可用的 GPU 介面卡）');
+    var info = adapter.info || {};
+    out.device = { vendor: info.vendor || '', architecture: info.architecture || '', description: info.description || '', device: info.device || '' };
+    device = await adapter.requestDevice();
+    out.device.features = Array.from(adapter.features).sort();
+    out.device.limits = {
+      maxComputeInvocationsPerWorkgroup: device.limits.maxComputeInvocationsPerWorkgroup,
+      maxComputeWorkgroupStorageSize: device.limits.maxComputeWorkgroupStorageSize,
+      maxComputeWorkgroupSizeX: device.limits.maxComputeWorkgroupSizeX
+    };
+    device.lost.then(function (i) { lostFlag = true; out.lost = i.reason + '：' + i.message; });
+    device.addEventListener('uncapturederror', function (e) { out.uncaptured.push(e.error.message); });
+    log('介面卡：' + JSON.stringify(out.device));
+    await runCorrectness(device.limits);
+    if (lostFlag) throw new Error('裝置遺失：' + out.lost);
+    if (wantTime) { out.timing = await runTiming(); log('時間（Intel Xe-LPG，牆鐘含讀回）：' + JSON.stringify(out.timing)); }
+  }
+
+  main().then(function () {
+    var failed = out.cases.filter(function (c) { return !c.pass; });
+    out.allPass = failed.length === 0 && out.uncaptured.length === 0 && !out.lost && out.cases.length > 0;
+    out.done = true;
+    lineEl.textContent = out.allPass ? '全部通過（' + out.cases.length + ' 項）' : '有失敗：' + failed.length + ' 項' + (out.lost ? '，裝置遺失' : '');
+  }).catch(function (e) {
+    out.error = String(e && e.message || e);
+    out.done = true; out.allPass = false;
+    lineEl.textContent = '有失敗：' + out.error;
+    log('錯誤：' + out.error);
+  });
+})();
+</script>
+</body>
+</html>

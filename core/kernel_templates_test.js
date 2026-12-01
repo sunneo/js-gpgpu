@@ -125,5 +125,27 @@ check('scan：WGSL 的 Hillis–Steele 步數等於 log2(wg)，並寫出區塊�
   assert.throws(() => T.simScan([1, 2], 1), /≥2/);
 });
 
+check('scan：add_offsets 把前區塊掃描結果加到後續區塊，區塊 0 不動（與完整掃描一致）', () => {
+  for (const wg of [2, 64, 256]) {
+    for (const n of [1, 300, 70000]) {
+      const a = seeded(n, 300 + n + wg);
+      const nb = Math.ceil(n / wg);
+      // 區塊內掃描＋區塊總和（與 simScan 同樣的分段），再 add_offsets：要與 simScan 結果相同
+      const local = new Array(n), bsum = new Array(nb);
+      for (let b = 0; b < nb; b++) {
+        let acc = 0;
+        for (let t = 0; t < wg; t++) { const i = b * wg + t; if (i < n) { acc = Math.fround(acc + Math.fround(a[i])); local[i] = acc; } }
+        bsum[b] = acc;
+      }
+      const scanned = nb > 1 ? T.simScan(bsum, wg) : bsum;
+      const got = nb > 1 ? T.simAddOffsets(local, scanned, n, wg) : local;
+      // 區塊內用順序累加、simScan 用 Hillis–Steele，f32 捨入順序不同，所以用容差比對（不要求逐位相同）
+      assert.ok(maxAbsDiff(got, T.simScan(a, wg)) <= 5e-4, 'add_offsets 與 simScan 不同 wg=' + wg + ' n=' + n + ' 最大差 ' + maxAbsDiff(got, T.simScan(a, wg)));
+    }
+  }
+  assert.ok(T.addOffsetsWgsl(256).includes('// @kernel add_offsets_256'));
+  assert.ok(T.addOffsetsWgsl(256).includes('if (wid.x == 0u) { return; }'));
+});
+
 console.log('\n' + pass + ' 通過，' + fail + ' 失敗');
 if (fail) process.exitCode = 1;

@@ -1,5 +1,11 @@
 # 變更記錄
 
+## 1.13.0
+
+- **自寫核心樣板（O14c）整套進 js-gpgpu**：`core/kernel_templates.js` 更新為真 GPU 驗證後的版本（reduce 分層歸約、transpose 共用記憶體分塊、scan 區塊前綴和，並含第二階段 `addOffsetsWgsl`）；`core/kernel_templates_test.js` 17 項通過（node，只驗索引與階段邏輯）；新增 `examples/custom_kernel_templates.js`（CPU 模擬範例）與 `examples/kernel_templates_gpu/index.html`（真 WebGPU 驗證頁）。
+- 真 GPU 結果（Intel Xe-LPG，真 Chrome，見 FloatingAssistant 的 `0e1940003`）：54 項 WebGPU 對 CPU 參考全部通過；時間為牆鐘含讀回，GPU 在 1M 尺寸比 CPU 慢；純核心時間與優化前後**未量**。
+- 先前 js-gpgpu 的 `core/kernel_templates.js` 是舊版（缺 `addOffsetsWgsl`）；FloatingAssistant 端的重複檔隨後移除，以這個倉庫為準。
+
 ## 1.12.0
 
 - **矩陣乘的強制指定遵守派發**（`ops/mm_ops.js`）：強制值（窗格寫進 kernel_race 快取的 `overrides.matmul`）優先於競賽勝者與規則；派發路徑每次讀儲存（原始字串沒變就沿用解析結果）。

@@ -198,6 +198,31 @@
       '}'
     ].join('\n');
   }
+  // 第二階段：把前面區塊的掃描結果（SCAN[b-1]）加到區塊 b 的每個元素上；區塊 0 不動。
+  function addOffsetsWgsl(wg) {
+    must(isPow2(wg) && wg >= 2, 'addOffsetsWgsl：工作群組大小必須是 ≥2 的 2 的冪次，收到 ' + wg);
+    return [
+      'struct P { n: u32, a: u32, b: u32, c: u32 }',
+      '@group(0) @binding(0) var<storage, read_write> OUT: array<f32>;',
+      '@group(0) @binding(1) var<storage, read> SCAN: array<f32>;',
+      '@group(0) @binding(2) var<uniform> p: P;',
+      '@compute @workgroup_size(' + wg + ')',
+      'fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {',
+      '  // @kernel add_offsets_' + wg,
+      '  let i = wid.x * ' + wg + 'u + lid.x;',
+      '  if (wid.x == 0u) { return; }',
+      '  if (i < p.n) { OUT[i] = OUT[i] + SCAN[wid.x - 1u]; }',
+      '}'
+    ].join('\n');
+  }
+  function simAddOffsets(out, scanned, n, wg) {
+    must(isPow2(wg) && wg >= 2, 'simAddOffsets：工作群組大小必須是 ≥2 的 2 的冪次，收到 ' + wg);
+    var res = out.slice(0);
+    for (var b = 1; b * wg < n + wg && b < Math.ceil(n / wg); b++) {
+      for (var t = 0; t < wg; t++) { var i = b * wg + t; if (i < n) res[i] = Math.fround(res[i] + scanned[b - 1]); }
+    }
+    return res;
+  }
   function scanRef(arr) {
     var out = new Array(arr.length), acc = 0;   // 雙精度累加，給 f32 結果當比對基準
     for (var i = 0; i < arr.length; i++) { acc += Math.fround(arr[i]); out[i] = acc; }
@@ -241,6 +266,8 @@
     transposeRef: transposeRef,
     simTranspose: simTranspose,
     scanWgsl: scanWgsl,
+    addOffsetsWgsl: addOffsetsWgsl,
+    simAddOffsets: simAddOffsets,
     scanRef: scanRef,
     simScan: simScan
   };
