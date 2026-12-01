@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PixArt 移植 WebGPU C 層（端到端）</title>
+</head>
+<body>
+<h1>PixArt 移植 WebGPU C 層（端到端）</h1>
+<p>同一組初始權重、同一批次順序（由 Python 原樣版傾倒的資料），GPU 移植版（pixart_gpu_fast，f32）訓練 N 步，逐步記錄損失，並把最終權重（原始與 EMA）送回本機檔案。資料放在 ./data/（不進 git）；用 serve_post.py 當伺服器。</p>
+<pre id="out">執行中…</pre>
+<script>
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url)).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
+</script>
+<script type="module">
+(async () => {
+  const out = { results: {}, ok: true };
+  const log = () => { document.getElementById('out').textContent = JSON.stringify(out, null, 1); };
+  try {
+    const base = location.href, qs = new URLSearchParams(location.search);
+    const steps = parseInt(qs.get('steps') || '1000', 10), tag = qs.get('tag') || 'gpu';
+    const TR = await loadMod(new URL('../../ops/pixart_train.js', base).href);
+    const GR = await loadMod(new URL('../../ops/pixart_grad.js', base).href);
+    const LD = await loadMod(new URL('../../ops/pixart_load.js', base).href);
+    const INIT = await loadMod(new URL('../../ops/pixart_init.js', base).href);
+    const PF = await loadMod(new URL('../../ops/pixart_gpu_fast.js', base).href + '?t=' + Date.now());
+    const adapter = await navigator.gpu.requestAdapter(); const dev = await adapter.requestDevice();
+    out.adapter = (adapter.info && (adapter.info.vendor + ' ' + adapter.info.architecture)) || 'unknown'; log();
+    const SIZE = 16, C = 3, P = 2, D = 64, HEADS = 4, HD = 16, L = 4, N = 64, NULL_TOK = 12;
+    const COLORS = ['紅色', '藍色', '綠色', '黃色', '紫色', '橘色'], KINDS = ['圓形', '方形', '三角形'], POS = ['左邊', '中間', '右邊'];
+    const TOKEN = {}; COLORS.concat(KINDS, POS).forEach((w, i) => { TOKEN[w] = i; });
+    const fetchBin = async (u) => new Uint8Array(await (await fetch(u)).arrayBuffer());
+    const man = await (await fetch('./data/init.json')).json(), ib = await fetchBin('./data/init.bin');
+    const f = new Float32Array(ib.buffer, ib.byteOffset, ib.byteLength / 4), sd = {};
+    man.forEach((m) => { sd[m.name] = { shape: m.shape, data: Array.from(f.subarray(m.offset, m.offset + m.length)) }; });
+    const W = LD.loadPixart(sd, { D: D, heads: HEADS, hd: HD, L: L, C: C, P: P, N: N, vocab: 13, pos: INIT.pixartPos(D, SIZE, P) });
+    const S = await (await fetch('./data/shapes.json')).json();
+    const patch = (img, Hh, Ww, p, Cc) => { const gy = Hh / p, gx = Ww / p, o = new Float64Array(gy * gx * p * p * Cc); let k = 0; for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) for (let c = 0; c < Cc; c++) o[k++] = img[((py * p + iy) * Ww + (px * p + ix)) * Cc + c]; return o; };
+    const x0all = S.train.map((c) => patch(c.image, SIZE, SIZE, P, C)), toks = S.train.map((c) => [TOKEN[c.color], TOKEN[c.kind], TOKEN[c.pos]]);
+    const meta = await (await fetch('./data/data.json')).json(), data = await fetchBin('./data/data.bin');
+    const B = meta.batch, T = meta.T, ac = TR.ddpmAlphasCumprod(T, 1e-4, 0.02), stride = B * 12 + B * SIZE * SIZE * C * 4;
+    const tr = { W: W, G: GR.zerosLike(W), opt: TR.adamwInit(W), ema: TR.emaInit(W, { decay: 0.999 }), clip: 0, wd: 0.01 };
+    const st = PF.createStepper(dev, tr, {});
+    const losses = []; const t0 = performance.now();
+    const slice = (o, n) => data.buffer.slice(data.byteOffset + o, data.byteOffset + o + n);
+    for (let s = 0; s < Math.min(steps, meta.steps); s++) {
+      const base = s * stride, idx = new Int32Array(slice(base, B * 4)), tt = new Int32Array(slice(base + B * 4, B * 4)), drop = new Int32Array(slice(base + B * 8, B * 4));
+      const nz = new Float32Array(slice(base + B * 12, stride - B * 12));
+      const items = [];
+      for (let b = 0; b < B; b++) {
+        const noise = patch(nz.subarray(b * SIZE * SIZE * C, (b + 1) * SIZE * SIZE * C), SIZE, SIZE, P, C), x0 = x0all[idx[b]]; const a = ac[tt[b]], sa = Math.sqrt(a), sb = Math.sqrt(1 - a);
+        const xt = new Float64Array(x0.length); for (let i = 0; i < xt.length; i++) xt[i] = sa * x0[i] + sb * noise[i];
+        items.push({ xt: xt, tgt: x0, tok: drop[b] ? [NULL_TOK, NULL_TOK, NULL_TOK] : toks[idx[b]], t: tt[b] });
+      }
+      const r = await PF.trainStep(st, tr, items, { lr: 1e-4 }); losses.push(r.loss);
+      if ((s + 1) % 100 === 0) { out.progress = { step: s + 1, loss: r.loss, elapsed_s: Math.round((performance.now() - t0) / 1000) }; log(); }
+    }
+    const wall = performance.now() - t0;
+    await st.sync();
+    const post = async (name, body) => { const r = await fetch('/save?name=' + name, { method: 'POST', body: body }); if (!r.ok) throw new Error('存檔失敗 ' + name); };
+    const bundle = (Wx) => { const sdx = LD.unloadPixart(Wx), names = Object.keys(sdx), mn = []; let off = 0; names.forEach((n) => { mn.push({ name: n, shape: sdx[n].shape, offset: off, length: sdx[n].data.length }); off += sdx[n].data.length; }); const all = new Float32Array(off); let o = 0; names.forEach((n) => { all.set(sdx[n].data, o); o += sdx[n].data.length; }); return [JSON.stringify(mn), all]; };
+    await post(tag + '_loss.json', JSON.stringify(losses));
+    for (const [nm, Wx] of [['raw', tr.W], ['ema', tr.ema.shadow]]) { const [j, bin] = bundle(Wx); await post(tag + '_' + nm + '.json', j); await post(tag + '_' + nm + '.bin', bin.buffer); }
+    await post(tag + '_timing.json', JSON.stringify({ steps: losses.length, wall_s: wall / 1000, ms_per_step: wall / losses.length, engine: 'js-gpu pixart_gpu_fast f32', adapter: out.adapter }));
+    out.results = { steps: losses.length, wall_s: wall / 1000, ms_per_step: wall / losses.length, first_loss: losses[0], last_loss: losses[losses.length - 1] };
+    out.done = true; log();
+  } catch (e) { out.error = String((e && e.stack) || e); out.ok = false; log(); }
+})();
+</script>
+</body>
+</html>
