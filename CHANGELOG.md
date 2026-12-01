@@ -1,5 +1,15 @@
 # 變更記錄
 
+## 1.10.0
+
+- `ops/pixart_gpu.js` 加上 **GPU 反向、AdamW、EMA 與整個訓練步**（`accumulate`、`trainStep`）：新 WGSL 核心 linear 反向（dX、dW）、逐欄加總（db）、GELU 與 SiLU 反向、LayerNorm 反向、注意力反向（dq；dk 與 dv，含交叉注意力 Tq≠Tk）、AdamW（torch.optim.AdamW 的運算順序）、EMA；包含 caption 投影與 null 嵌入的梯度。調變的逐欄加總、殘差與小向量累加、全域梯度範數裁剪在 CPU（Float64）。LayerNorm 與 GELU 的 WGSL 改為逐字複製進本檔（不再依賴 nn_extra_gpu）；嵌入版用 `setDeps({ nn })` 接 nn_ops。
+- **真 Chrome 實測**（Intel Xe-LPG，WebGPU；`examples/pixart_gpu_train/index.html`；D＝16、2 頭、2 區塊、N＝16、pd＝12，批次 2〔一筆有文字、一筆空 caption〕，AdamW lr 1e-3、EMA 0.999、梯度裁剪 1）：
+  - 一步梯度（59 個張量，批次 3）對 CPU 移植版：損失相對差 6.9e-9；梯度最大絕對差 5.2e-8（全部梯度最大值 0.318）；逐張量相對誤差（尺度取該張量最大值與全域最大值 1e-3 較大者）最大 6.8e-7。理論上為零的張量（注意力 k 的偏置）只剩 f32 雜訊，用該張量自己的尺度衡量會假失敗，已在頁面註明。
+  - 3 步：損失相對差最大 2.3e-7，參數最大絕對差 4.9e-5，EMA 4.6e-5。
+  - 20 步：損失相對差最大 7.9e-7，參數最大絕對差 9.4e-5，EMA 9.7e-5（AdamW 對近零梯度的正規化把 f32 差放大到權重，量級同 1.6.0 記錄的 float32 時間步殘留）。
+  - **每步時間（同機同頁，上述設定）**：GPU 移植版約 1850 ms／步，CPU 移植版（JS Float64）約 6–10 ms／步。GPU 版慢約兩百倍：每個運算一次派發加回讀、權重每次重新上傳、模型極小；尚未做合併提交與常駐，所以目前 GPU 版不是加速，只是通過對拍的功能版。
+- 偏離：f32 運算；調變加總與梯度範數在 CPU；其餘同 1.8.0 偏離清單。
+
 ## 1.9.0
 
 - 新增 `ops/pixart_gpu.js`：PixArt 移植（移植自 diffusers v0.35.2）的 **WebGPU 整模型前向**（WGSL，f32）：linear、silu、modulate、gate_residual、add、非因果注意力（自注意力與交叉注意力，Tq≠Tk）新核心；LayerNorm（無仿射）與 GELU(tanh) 重用 `nn_extra_gpu` 已驗證的核心。結構與 `pixart_cpu.js` 的 forward 相同；每個運算之間資料回到 CPU（先求正確，未合併提交、權重未常駐）。
