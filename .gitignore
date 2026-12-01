@@ -7,3 +7,4 @@ Thumbs.db
 *.stackdump
 /tmp/
 /dist/
+examples/pixart_gpu_c/data/
