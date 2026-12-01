@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PixArt 移植 WebGPU 整步一次提交驗證</title>
+</head>
+<body>
+<h1>PixArt 移植 WebGPU 整步一次提交驗證</h1>
+<p>移植自 diffusers v0.35.2 的 PixArt：ops/pixart_gpu_fast.js（整步一次提交、狀態常駐 GPU，f32）對 CPU 移植版（Float64）同權重同輸入逐步對拍，並量同機每步時間（小設定與產品規模）。</p>
+<pre id="out">執行中…</pre>
+<script>
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url)).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, results: {}, ok: true };
+  const log = () => { document.getElementById('out').textContent = JSON.stringify(out, null, 1); };
+  try {
+    const base = location.href;
+    const qs = new URLSearchParams(location.search), only = qs.get('only'); const OPT = { attn: qs.get('attn') || 'v2', mm: qs.get('mm') || 'tiled', colsum: qs.get('colsum') || 'wg' }; out.options = OPT;
+    const fx = await (await fetch('../../tools/pixart_train_fixture.json')).json();
+    const PX = await loadMod(new URL('../../ops/pixart_cpu.js', base).href);
+    const GR = await loadMod(new URL('../../ops/pixart_grad.js', base).href);
+    const LD = await loadMod(new URL('../../ops/pixart_load.js', base).href);
+    const TR = await loadMod(new URL('../../ops/pixart_train.js', base).href);
+    const INIT = await loadMod(new URL('../../ops/pixart_init.js', base).href);
+    const PF = await loadMod(new URL('../../ops/pixart_gpu_fast.js', base).href + '?t=' + Date.now());
+    const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('沒有 WebGPU 配接器');
+    const dev = await adapter.requestDevice({ requiredFeatures: adapter.features.has('shader-f16') ? ['shader-f16'] : [] });
+    dev.addEventListener && dev.addEventListener('uncapturederror', (e) => { out.gpu_error = String(e.error && e.error.message || e); log(); });
+    out.adapter = (adapter.info && (adapter.info.vendor + ' ' + adapter.info.architecture)) || 'unknown';
+    out.shader_f16 = adapter.features.has('shader-f16');
+    let seed = 4242; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const gauss = () => { const u = rnd() + 1e-12, v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+    const f32r = (W) => { TR.leaves(W).forEach((a) => { for (let i = 0; i < a.length; i++) a[i] = Math.fround(a[i]); }); return W; };
+    const maxAbs = (a) => { let m = 0; for (const v of a) m = Math.max(m, Math.abs(v)); return m; };
+    const TOKS = [[3, 7, 9], [], [5, 6, 7, 8, 9, 10, 11, 12], [1], [], [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]];
+    const mkItems = (B, n) => Array.from({ length: B }, (_, i) => ({ xt: Float64Array.from({ length: n }, gauss), tgt: Float64Array.from({ length: n }, gauss), t: Math.floor(rnd() * 100), tok: TOKS[i % TOKS.length] }));
+    const mkTr = (W) => ({ W: W, G: GR.zerosLike(W), opt: TR.adamwInit(W), ema: TR.emaInit(W, { decay: 0.999 }), clip: 1, wd: 0.01 });
+    const cpuStep = (tr, items, lr) => {
+      const n = items[0].xt.length;
+      TR.leaves(tr.G).forEach((a) => a.fill(0)); let lc = 0;
+      for (const it of items) { const f = PX.forward(tr.W, it.xt, it.tok, it.t); const d = new Float64Array(n); let s = 0; for (let i = 0; i < n; i++) { const e = f.eps[i] - it.tgt[i]; s += e * e; d[i] = 2 * e / (n * items.length); } lc += s / n / items.length; GR.backward(tr.W, f.cache, d, tr.G); }
+      let sq = 0; TR.leaves(tr.G).forEach((a) => { for (const v of a) sq += v * v; }); const gn = Math.sqrt(sq);
+      if (gn > 1) TR.leaves(tr.G).forEach((a) => { for (let i = 0; i < a.length; i++) a[i] *= 1 / (gn + 1e-6); });
+      TR.adamwStep(tr.W, tr.G, tr.opt, { lr: lr, wd: 0.01 }); TR.emaStep(tr.ema, tr.W);
+      return lc;
+    };
+    const mkW = () => { const W = LD.loadPixart(fx.init, Object.assign({}, fx.cfg, { pos: fx.pos })); let sd = 777; const r = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; }; W.null_emb = Float64Array.from({ length: W.D }, () => 0.3 * (r() - 0.5)); return W; };
+    const N = fx.cfg.N, pd = fx.cfg.pd, n = N * pd;
+    const sdToW = (meta, s) => { const r = INIT.initPixart(meta, meta.size, s); const W = LD.loadPixart(r.sd, Object.assign({}, meta, { pos: r.pos })); return W; };
+
+    // 1. 一步梯度（批次 4：文字長度 3、空、8、1），GPU 對 CPU
+    if (!only || only === 'grad') {
+      const W = f32r(mkW()), items = mkItems(4, n);
+      const Gc = GR.zerosLike(W); let lc = 0;
+      for (const it of items) { const f = PX.forward(W, it.xt, it.tok, it.t); const d = new Float64Array(n); let s = 0; for (let i = 0; i < n; i++) { const e = f.eps[i] - it.tgt[i]; s += e * e; d[i] = 2 * e / (n * items.length); } lc += s / n / items.length; GR.backward(W, f.cache, d, Gc); }
+      const trg = mkTr(f32r(mkW())), st = PF.createStepper(dev, trg, OPT);
+      { const tv = mkTr(f32r(mkW())), sv = PF.createStepper(dev, tv, OPT); out.validate = await sv.validate(4, 8); sv.destroy(); log(); }   // 診斷用另一個步進器（validate 會在未初始化的緩衝區上跑每個核心，包含 AdamW，不能跑在要用的狀態上）
+      const r = await PF.trainStep(st, trg, items, { lr: 1e-3 });
+      out.nan = (await st.nanScan(4, 8)).slice(0, 12); log();
+      const gg = await st.grads(), cl = TR.leaves(Gc), nm = st.names;
+      let gmax = 0; cl.forEach((a) => { gmax = Math.max(gmax, maxAbs(a)); });
+      let worstRel = 0, worstName = '', worstAbs = 0, bad = 0;
+      cl.forEach((a, i) => { const b = gg[nm[i]], sc = Math.max(maxAbs(a), 1e-3 * gmax, 1e-12); let e = 0; for (let k = 0; k < a.length; k++) e = Math.max(e, Math.abs(a[k] - b[k])); worstAbs = Math.max(worstAbs, e); if (e / sc > worstRel) { worstRel = e / sc; worstName = nm[i]; } if (e / sc > 1e-3) bad++; });
+      out.results.grad_one_step = { batch: 4, text_lengths: items.map((x) => x.tok.length), loss_cpu: lc, loss_gpu: r.loss, loss_rel: Math.abs(lc - r.loss) / Math.abs(lc), grad_global_max: gmax, grad_max_abs: worstAbs, grad_max_rel_to_scale: worstRel, worst_tensor: worstName, tensors: cl.length, bad_over_1e3: bad, grad_norm_gpu: r.gradNorm, dispatches: st.stats.dispatches, pass: bad === 0 && Math.abs(lc - r.loss) / Math.abs(lc) < 1e-4 };
+      if (!out.results.grad_one_step.pass) out.ok = false; log(); st.destroy();
+    }
+    // 2. 3 步與 20 步（批次 2，同權重、同資料）
+    if (!only || only === 'steps') for (const steps of [3, 20]) {
+      const Wc = f32r(mkW()), Wg = f32r(mkW()), lr = 1e-3, trC = mkTr(Wc), trG = mkTr(Wg), st = PF.createStepper(dev, trG, OPT);
+      seed = 99; const lossC = [], lossG = []; let tC = 0, tG = 0;
+      for (let s = 0; s < steps; s++) {
+        const items = mkItems(2, n);
+        let t0 = performance.now(); lossC.push(cpuStep(trC, items, lr)); tC += performance.now() - t0;
+        t0 = performance.now(); const r = await PF.trainStep(st, trG, items, { lr: lr }); tG += performance.now() - t0; lossG.push(r.loss);
+      }
+      await st.sync();
+      const dc = LD.unloadPixart(trC.W), dg = LD.unloadPixart(trG.W), ec = LD.unloadPixart(trC.ema.shadow), eg = LD.unloadPixart(trG.ema.shadow);
+      let pAbs = 0, eAbs = 0; for (const k of Object.keys(dc)) for (let i = 0; i < dc[k].data.length; i++) { pAbs = Math.max(pAbs, Math.abs(dc[k].data[i] - dg[k].data[i])); eAbs = Math.max(eAbs, Math.abs(ec[k].data[i] - eg[k].data[i])); }
+      const lossRel = lossC.map((v, i) => Math.abs(v - lossG[i]) / Math.abs(v));
+      out.results['train_' + steps + '_steps'] = { loss_cpu_first_last: [lossC[0], lossC[steps - 1]], loss_gpu_first_last: [lossG[0], lossG[steps - 1]], max_loss_rel_diff: Math.max.apply(null, lossRel), param_max_abs_diff: pAbs, ema_max_abs_diff: eAbs, ms_per_step_cpu_port_js: tC / steps, ms_per_step_gpu_fast_incl_first_graph_build: tG / steps, pass: Math.max.apply(null, lossRel) < 1e-3 && pAbs < 5e-3 && lossG.every(Number.isFinite) };
+      if (!out.results['train_' + steps + '_steps'].pass) out.ok = false; log(); st.destroy();
+    }
+    // 3. 每步時間：小設定與產品規模（同機；GPU 預熱 3 步後取 10 步平均；CPU 取 3 步平均）
+    if (!only || only === 'time') {
+      const cfgs = [
+        { name: 'small', D: 16, heads: 2, L: 2, size: 8, C: 3, B: 2 },
+        { name: 'product_d64_L3_B8', D: 64, heads: 4, L: 3, size: 16, C: 3, B: 8 },
+        { name: 'product_d64_L4_B16', D: 64, heads: 4, L: 4, size: 16, C: 3, B: 16 },
+      ];
+      out.timing = {};
+      for (const c of cfgs) {
+        const meta = { D: c.D, heads: c.heads, hd: c.D / c.heads, L: c.L, C: c.C, P: 2, N: (c.size / 2) ** 2, vocab: 256, size: c.size };
+        const W1 = f32r(sdToW(meta, 5)), W2 = f32r(sdToW(meta, 5)); const nn_ = meta.N * 4 * c.C;
+        const trC = mkTr(W1), trG = mkTr(W2); const st = PF.createStepper(dev, trG, OPT);
+        seed = 31; const itemsList = Array.from({ length: 16 }, () => mkItems(c.B, nn_));
+        let lc = 0, lg = 0;
+        for (let s = 0; s < 3; s++) { lc = cpuStep(trC, itemsList[s], 1e-3); const r = await PF.trainStep(st, trG, itemsList[s], { lr: 1e-3 }); lg = r.loss; }
+        let t0 = performance.now(); for (let s = 3; s < 6; s++) cpuStep(trC, itemsList[s], 1e-3); const tC = (performance.now() - t0) / 3;
+        for (let s = 3; s < 6; s++) await PF.trainStep(st, trG, itemsList[s], { lr: 1e-3 });   // 預熱（含各文字長度的圖建立）
+        t0 = performance.now(); for (let s = 6; s < 16; s++) await PF.trainStep(st, trG, itemsList[s], { lr: 1e-3 }); const tG = (performance.now() - t0) / 10;
+        out.timing[c.name] = { config: { D: c.D, heads: c.heads, blocks: c.L, tokens_N: meta.N, patch_dim: nn_ / meta.N, batch: c.B, text_len_max: 12, image: c.size + 'x' + c.size + 'x' + c.C }, loss_step3_cpu: lc, loss_step3_gpu: lg, loss_rel_at_step3: Math.abs(lc - lg) / Math.abs(lc), ms_per_step_cpu_port_js: tC, ms_per_step_gpu_fast: tG, speedup_gpu_over_cpu: tC / tG, dispatches_per_step: st.stats.dispatches, graphs: st.stats.graphs };
+        { const tp = mkTr(f32r(sdToW(meta, 5))), sp = PF.createStepper(dev, tp, OPT); await PF.trainStep(sp, tp, itemsList[0], { lr: 1e-3 }); out.timing[c.name].per_kernel_ms = await sp.profile(c.B, 16, 3); sp.destroy(); }
+        st.destroy(); log();
+      }
+    }
+    out.done = true; log();
+  } catch (e) { out.error = String((e && e.stack) || e); out.ok = false; log(); }
+})();
+</script>
+</body>
+</html>

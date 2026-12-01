@@ -1,6 +1,6 @@
 {
   "name": "js-gpgpu",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "GPU general-purpose computing layer for the browser and desktop: WebGPU, WebGL2, OpenCL (via KIR), cudaweb, and CPU sharing.",
   "license": "MIT",
   "author": "sunneo",

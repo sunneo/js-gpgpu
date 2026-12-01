@@ -69,6 +69,7 @@
     "onnx_ops_more": "ops",
     "pixart_cpu": "ops",
     "pixart_gpu": "ops",
+    "pixart_gpu_fast": "ops",
     "pixart_grad": "ops",
     "pixart_init": "ops",
     "pixart_load": "ops",
