@@ -1,5 +1,21 @@
 # 變更記錄
 
+## 1.6.0
+
+- 移植自 diffusers v0.35.2（huggingface/diffusers，Apache-2.0）的文字條件 PixArt 模型與訓練／取樣元件，**CPU 參考（Float64）完整版**：前向（ops/pixart_cpu.js）、反向（ops/pixart_grad.js）、AdamW、EMAModel、DDPM 排程與 add_noise、DDPM 祖先取樣的一步、DDIM 取樣（ops/pixart_train.js）；state_dict 載入與反載入（ops/pixart_load.js）。每個函式檔頭或旁註標出對應的 diffusers 模組與函式。
+- 逐項偏離 diffusers（理由見各檔檔頭）：
+  1. 時間步正弦以 float32 運算（Math.fround 每步），與 diffusers 預設相同；殘留差來自 torch 向量化 sin、cos、exp 的最後一位。
+  2. 位置表 pos_embed.pos_embed 由呼叫端提供（diffusers 以 get_2d_sincos_pos_embed 算出、為非持久緩衝區）；尚未移植該函式。
+  3. 沒有 dropout（diffusers 設為 0）、沒有 attention_mask、沒有 gradient checkpointing。
+  4. DDPM 排程 ᾱ 在 Float64 計算（diffusers 的 DDPMScheduler 用 float32）。
+- 實測（小尺寸 8×8×3、patch 2、D＝16、2 頭、2 區塊、3 步、2 筆樣本/步，權重與資料固定種子，對 diffusers 0.35.2 同權重）：
+  - 逐層前向（tools/pixart_fixture.json，ops/pixart_layerB_test.js）：時間步 6.0e-8（float32 最後一位）、調變 1.2e-9、區塊 0 與 1 皆 9e-10、ε 3.6e-9；門檻 1e-6。突變測試（一個權重放大 1%）失敗，確認門檻有效。
+  - 整模型（tools/pixart_train_fixture.json，ops/pixart_train_test.js）：3 步損失相對誤差 4e-10、2e-8、2e-8；第 0 步梯度（全部張量）最大絕對誤差 2.5e-8；3 步 AdamW 後權重最大絕對誤差 1.1e-5（只有 timestep_embedder.linear_1 這一組，Adam 對近零梯度的放大；其餘張量 ≤ 6e-7，門檻 1e-4 對此組、1e-6 對其餘）；EMA 同上 1.1e-5。
+  - 修正記錄：移植初版的 EMA 用固定衰減，與 diffusers 不同（diffusers 的 get_decay 在 use_ema_warmup＝false 時仍用 (1+step)/(10+step) 暖身式，前三步衰減 0、2/11、3/12）；已改為與 diffusers 相同，對拍後才通過。
+  - DDPM：ᾱ 相對誤差 1.1e-7（float32 來源）；add_noise 最大絕對誤差 5.9e-7；祖先取樣一步（t＝50、t＝0，雜訊與 diffusers 相同）最大絕對誤差 3.1e-6（t＝0 用 diffusers 的 float32 ᾱ 時為 3.6e-9）。
+  - DDIM：4 步取樣（η＝0）最大絕對誤差 1.3e-6。
+- 未做：WGSL（GPU）版；studio 產品路徑改呼叫本移植版（dit_device.js、diffusion_core.js 仍是自設計舊實作，已標示未移到 legacy/）；C 層（端到端、3 種子、留出組）；A 層 T1–T3（背景執行中，未完成）。1.5.0 的數字已被 1.6.0 取代（時間步改為 float32）。
+
 ## 1.5.0
 
 - 移植自 diffusers v0.35.2 的 PixArtTransformer2DModel（huggingface/diffusers，Apache-2.0）。來源模組與逐項偏離見 `ops/pixart_cpu.js` 檔頭。

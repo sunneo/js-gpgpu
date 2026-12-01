@@ -79,13 +79,8 @@ def main():
 
         # ---- 中間值（沿用 diffusers 的子模組，逐步擷取）----
         xpe = m.pos_embed(img)                                  # (1, N, D)：patch 卷積＋固定 sincos 位置
-        # 正弦時間步：以 Float64 手算（與 diffusers Timesteps：num_channels 256、flip_sin_to_cos、downscale 0 相同式子）
-        half = 128
-        fr = torch.exp(-math.log(10000.0) * torch.arange(half, dtype=torch.float64) / half)
-        arg = t.double()[:, None] * fr[None, :]
-        e_sin = torch.cat([torch.cos(arg), torch.sin(arg)], dim=-1)   # (1, 256)
-        e_sin_f32 = m.adaln_single.emb.time_proj(t)                   # diffusers 的 float32 路徑，只用來驗證上式
-        assert (e_sin_f32.double() - e_sin).abs().max().item() < 1e-5, "時間步嵌入的手算式與 diffusers 不符"
+        # 正弦時間步：用 diffusers 原樣的 float32 Timesteps（預設路徑），結果轉 Float64 後接後續 Float64 運算
+        e_sin = m.adaln_single.emb.time_proj(t).double()          # (1, 256)
         e = m.adaln_single.emb.timestep_embedder(e_sin)         # (1, D)
         six = m.adaln_single.linear(torch.nn.functional.silu(e))  # (1, 6D)
         txt = emb(toks).double()                                # (1, 3, D)

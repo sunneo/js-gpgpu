@@ -2,7 +2,7 @@
 // 移植自 diffusers v0.35.2 的 PixArtTransformer2DModel（Apache-2.0）：逐層對 diffusers 的輸出（Float64）。
 // 權重來源：tools/pixart_fixture.json 內的 diffusers state_dict（鍵名原樣），經 ops/pixart_load.js 的載入器對應到參數。
 // 期望值：同一次 diffusers 前向的中間輸出（tools/gen_pixart_fixture.py 產生，權重全部重新隨機、小尺寸）。
-// 門檻：絕對 1e-9 加相對 1e-9（兩邊都是 Float64）。這一層只驗前向；反向與 WGSL 版是之後的工作。
+// 門檻：絕對 1e-6 加相對 1e-6（Float64 CPU 的容差，peer 指定；時間步為 float32 運算，與 diffusers 的 float32 Timesteps 同路徑）。這一層只驗前向；反向與 WGSL 版是之後的工作。
 // 用法：node ops/pixart_layerB_test.js [--mutate]   --mutate：把一個權重放大 1%，測試必須失敗（確認門檻有效）。
 const assert = require('assert');
 const fs = require('fs');
@@ -19,7 +19,7 @@ function near(got, want, label) {
   let worst = 0;
   for (let i = 0; i < want.length; i++) {
     const err = Math.abs(got[i] - want[i]);
-    assert.ok(err <= 1e-9 + 1e-9 * Math.abs(want[i]), label + ' 第 ' + i + ' 個：got ' + got[i] + ' want ' + want[i]);
+    assert.ok(err <= 1e-6 + 1e-6 * Math.abs(want[i]), label + ' 第 ' + i + ' 個：got ' + got[i] + ' want ' + want[i]);
     worst = Math.max(worst, err);
   }
   return worst;
@@ -35,7 +35,8 @@ const W = LD.loadPixart(sd, {
   D: fx.D, heads: fx.heads, hd: fx.hd, L: fx.L, C: fx.C, P: fx.P, N: fx.N, vocab: 13,
   pos: sd['pos_embed.pos_embed'].data,   // 非持久緩衝區，不在 state_dict 內
 });
-const out = P.forward(W, f64(fx.x_tok), fx.toks, fx.t);
+const fwd = P.forward(W, f64(fx.x_tok), fx.toks, fx.t);
+const out = { e_sin: fwd.cache.eSin, e: fwd.cache.e, six: fwd.cache.six, xpe: fwd.cache.xpe, text: fwd.cache.text, blk_out: fwd.cache.blocks.map((b) => b.hOut), eps_tok: fwd.eps };
 const R = fx.ref;
 
 try {

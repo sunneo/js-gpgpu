@@ -28,7 +28,7 @@
       return Float64Array.from(e.data);
     };
     const D = meta.D, C = meta.C, P = meta.P, L = meta.L, pd = P * P * C, F = 4 * D;
-    const W = { D: D, N: meta.N, pd: pd, heads: meta.heads, hd: meta.hd, L: L };
+    const W = { D: D, N: meta.N, pd: pd, heads: meta.heads, hd: meta.hd, L: L, C: C, P: P, vocab: meta.vocab || 13 };
     // patch 卷積權重 [D,C,P,P] → [D,pd]（pd 的順序 (ph·P＋pw)·C＋c）
     const pw = arr('pos_embed.proj.weight', [D, C, P, P]);
     const peW = new Float64Array(D * pd);
@@ -74,5 +74,48 @@
     return W;
   }
 
-  return { loadPixart };
+  // 反向載入（loadPixart 的逆）：W 或梯度物件 G → { diffusers 鍵名: { shape, data } }（與 diffusers state_dict 的排列相同）
+  // 用來和 diffusers 的權重、梯度逐名比對。pos 不輸出（非持久緩衝區）。
+  function unloadPixart(W) {
+    const out = {};
+    const put = (name, shape, data) => { out[name] = { shape: shape, data: Array.from(data) }; };
+    const D = W.D, C = W.C, P = W.P, pd = P * P * C, F = 4 * D;
+    // pe_W［D,pd］→ 卷積權重［D,C,P,P］
+    const pe = new Float64Array(D * C * P * P);
+    for (let d = 0; d < D; d++) for (let c = 0; c < C; c++) for (let ph = 0; ph < P; ph++) for (let pw = 0; pw < P; pw++) {
+      pe[((d * C + c) * P + ph) * P + pw] = W.pe_W[d * pd + (ph * P + pw) * C + c];
+    }
+    put('pos_embed.proj.weight', [D, C, P, P], pe);
+    put('pos_embed.proj.bias', [D], W.pe_b);
+    put('adaln_single.emb.timestep_embedder.linear_1.weight', [D, 256], W.t_lin1_W);
+    put('adaln_single.emb.timestep_embedder.linear_1.bias', [D], W.t_lin1_b);
+    put('adaln_single.emb.timestep_embedder.linear_2.weight', [D, D], W.t_lin2_W);
+    put('adaln_single.emb.timestep_embedder.linear_2.bias', [D], W.t_lin2_b);
+    put('adaln_single.linear.weight', [6 * D, D], W.ada_W);
+    put('adaln_single.linear.bias', [6 * D], W.ada_b);
+    put('caption_projection.linear_1.weight', [D, D], W.cap_lin1_W);
+    put('caption_projection.linear_1.bias', [D], W.cap_lin1_b);
+    put('caption_projection.linear_2.weight', [D, D], W.cap_lin2_W);
+    put('caption_projection.linear_2.bias', [D], W.cap_lin2_b);
+    put('text_emb.weight', [W.vocab || 13, D], W.emb_table);
+    put('scale_shift_table', [2, D], W.norm_out_sst);
+    put('proj_out.weight', [pd, D], W.proj_out_W);
+    put('proj_out.bias', [pd], W.proj_out_b);
+    W.blocks.forEach((b, l) => {
+      const p = 'transformer_blocks.' + l + '.';
+      put(p + 'scale_shift_table', [6, D], b.sst);
+      ['a1', 'a2'].forEach((tag, i) => {
+        const a = 'attn' + (i + 1) + '.';
+        put(p + a + 'to_q.weight', [D, D], b[tag + '_q_W']); put(p + a + 'to_q.bias', [D], b[tag + '_q_b']);
+        put(p + a + 'to_k.weight', [D, D], b[tag + '_k_W']); put(p + a + 'to_k.bias', [D], b[tag + '_k_b']);
+        put(p + a + 'to_v.weight', [D, D], b[tag + '_v_W']); put(p + a + 'to_v.bias', [D], b[tag + '_v_b']);
+        put(p + a + 'to_out.0.weight', [D, D], b[tag + '_o_W']); put(p + a + 'to_out.0.bias', [D], b[tag + '_o_b']);
+      });
+      put(p + 'ff.net.0.proj.weight', [F, D], b.ff1_W); put(p + 'ff.net.0.proj.bias', [F], b.ff1_b);
+      put(p + 'ff.net.2.weight', [D, F], b.ff2_W); put(p + 'ff.net.2.bias', [D], b.ff2_b);
+    });
+    return out;
+  }
+
+  return { loadPixart, unloadPixart };
 }));
