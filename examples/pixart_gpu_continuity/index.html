@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PixArt WebGPU 續訓對拍</title>
+</head>
+<body>
+<h1>PixArt 移植 WebGPU 續訓對拍</h1>
+<p>同初始權重、同每步資料（C 層 s3000 的 data.bin）。A＝連續 N 步；A′＝同路徑再跑一次（GPU 非決定性底線）；B＝跑到第 K 步，存檔（參數、AdamW m／v、EMA、步數與計數，Float64 精確副檔，經序列化再還原）→ 新的步進器 → 續到 N 步。比較 B 與 A、A′ 與 A 的最大絕對差與相對差。</p>
+<pre id="out">執行中…</pre>
+<script>
+const __src = {}, __cache = {};
+async function prefetchMod(url) {
+  if (__src[url] !== undefined) return;
+  __src[url] = await (await fetch(url, { cache: 'no-store' })).text();
+  const re = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = re.exec(__src[url])) !== null) await prefetchMod(new URL(m[1], url).href);
+}
+function evalMod(url) {
+  if (__cache[url] !== undefined) return __cache[url];
+  const mod = { exports: {} };
+  __cache[url] = mod.exports;
+  const req = (rel) => evalMod(new URL(rel, url).href);
+  new Function('module', 'exports', 'require', __src[url])(mod, mod.exports, req);
+  __cache[url] = mod.exports;
+  return mod.exports;
+}
+async function loadMod(url) { await prefetchMod(url); return evalMod(url); }
+</script>
+<script type="module">
+(async () => {
+  const out = { navigator_gpu: !!navigator.gpu, ok: true };
+  const show = () => { document.getElementById('out').textContent = JSON.stringify(out, null, 1); };
+  const qs = new URLSearchParams(location.search);
+  const N = parseInt(qs.get('N') || '3000', 10), K = parseInt(qs.get('K') || '1500', 10);
+  const LR = 1e-4, SIZE = 16, C = 3, P = 2, D = 64, HEADS = 4, HD = 16, L = 4, NP = 64, PD = 12, NULL_TOK = 12, T = 1000, BATCH = 16;
+  try {
+    const base = location.href;
+    // 資料：與 tests/c_layer/js_cpu_train.js 相同的布局（每步 idx、t、drop、噪音）
+    const root = '../../../tw_stock_db/ai-temp/diffusion/';
+    const dmeta = await (await fetch(root + 'c-layer/s3000/data.json', { cache: 'no-store' })).json();
+    const data = new Uint8Array(await (await fetch(root + 'c-layer/s3000/data.bin', { cache: 'no-store' })).arrayBuffer());
+    const S = await (await fetch(root + 'shapes.json', { cache: 'no-store' })).json();
+    const TR = await loadMod(new URL('../../ops/pixart_train.js', base).href);
+    const LD = await loadMod(new URL('../../ops/pixart_load.js', base).href);
+    const INIT = await loadMod(new URL('../../ops/pixart_init.js', base).href);
+    const PF = await loadMod(new URL('../../ops/pixart_gpu_fast.js', base).href);
+    const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('沒有 WebGPU 配接器');
+    const dev = await adapter.requestDevice({});
+    out.adapter = adapter.info ? (adapter.info.description || adapter.info.device || '') : '';
+    if (dmeta.batch !== BATCH) throw new Error('批次不符');
+    // 初始權重（與 C 層相同的 init.json／init.bin）
+    const initMan = await (await fetch(root + 'c-layer/s3000/init.json', { cache: 'no-store' })).json();
+    const initBin = new Float32Array(await (await fetch(root + 'c-layer/s3000/init.bin', { cache: 'no-store' })).arrayBuffer());
+    const initSd = {}; initMan.forEach((m) => { initSd[m.name] = { shape: m.shape, data: Array.from(initBin.subarray(m.offset, m.offset + m.length)) }; });
+    const pos = INIT.pixartPos(D, SIZE, P);
+    const loadModel = (sd) => LD.loadPixart(sd, { D: D, heads: HEADS, hd: HD, L: L, C: C, P: P, N: NP, vocab: 13, pos: pos });
+    // 影像與詞元（與 js_cpu_train.js 相同；patchify 與 core/diffusion_port_core.js 的 patchifyC 相同）
+    const patchify = (img) => { const p = P, gy = SIZE / p, gx = SIZE / p, out = new Float64Array(gy * gx * p * p * C); let k = 0;
+      for (let py = 0; py < gy; py++) for (let px = 0; px < gx; px++) for (let iy = 0; iy < p; iy++) for (let ix = 0; ix < p; ix++) for (let c = 0; c < C; c++) out[k++] = img[((py * p + iy) * SIZE + (px * p + ix)) * C + c];
+      return out; };
+    const COLORS = ['紅色', '藍色', '綠色', '黃色', '紫色', '橘色'], KINDS = ['圓形', '方形', '三角形'], POS = ['左邊', '中間', '右邊'];
+    const TOKEN = {}; COLORS.concat(KINDS, POS).forEach((w, i) => { TOKEN[w] = i; });
+    const x0all = S.train.map((c) => patchify(c.image));
+    const toks = S.train.map((c) => [TOKEN[c.color], TOKEN[c.kind], TOKEN[c.pos]]);
+    const ac = TR.ddpmAlphasCumprod(T, 1e-4, 0.02);
+    const stride = BATCH * 4 * 3 + BATCH * SIZE * SIZE * C * 4, dv = new DataView(data.buffer);
+    function itemsAt(s) {
+      const base0 = s * stride, items = [];
+      for (let b = 0; b < BATCH; b++) {
+        const idx = dv.getInt32(base0 + 4 * b, true), tt = dv.getInt32(base0 + BATCH * 4 + 4 * b, true), drop = dv.getInt32(base0 + BATCH * 8 + 4 * b, true);
+        const nz = new Float32Array(data.buffer.slice(data.byteOffset + base0 + BATCH * 12 + b * SIZE * SIZE * C * 4, data.byteOffset + base0 + BATCH * 12 + (b + 1) * SIZE * SIZE * C * 4));
+        const noise = patchify(nz), x0 = x0all[idx];
+        items.push({ xt: TR.ddpmAddNoise(x0, noise, ac[tt]), tgt: x0, tok: drop ? [NULL_TOK, NULL_TOK, NULL_TOK] : toks[idx], t: tt });
+      }
+      return items;
+    }
+    // 訓練器（主機端狀態）：W、AdamW m／v、EMA
+    const newTrainer = (W) => ({ W: W, G: TR.cloneStruct(W), opt: TR.adamwInit(W), ema: TR.emaInit(W, { decay: 0.999 }), step: 0 });
+    // 把步進器的狀態同步回主機
+    async function hostState(tr, st) { await st.sync(); }
+    // 序列化：Float64 精確副檔＋計數（與 packCkpt 的 exact.f64 同順序：W、m、v、ema）
+    function serialize(tr) {
+      const parts = [TR.leaves(tr.W)].concat([tr.opt.m, tr.opt.v], [TR.leaves(tr.ema.shadow)]);
+      let total = 0; parts.forEach((g) => g.forEach((a) => { total += a.length; }));
+      const ex = new Float64Array(total); let o = 0; parts.forEach((g) => g.forEach((a) => { ex.set(a, o); o += a.length; }));
+      const meta = { step: tr.step, optT: tr.opt.t, emaStep: tr.ema.optimizationStep, curDecay: tr.ema.curDecay, total: total };
+      return { exact: ex.buffer.slice(0), meta: meta };
+    }
+    function deserialize(bundle) {
+      const W = loadModel(initSd), tr = newTrainer(W); const ex = new Float64Array(bundle.exact); let o = 0;
+      const fill = (arrs) => arrs.forEach((a) => { a.set(ex.subarray(o, o + a.length)); o += a.length; });
+      fill(TR.leaves(tr.W)); fill(tr.opt.m); fill(tr.opt.v); fill(TR.leaves(tr.ema.shadow));
+      if (o !== bundle.meta.total) throw new Error('序列化長度不符');
+      tr.step = bundle.meta.step; tr.opt.t = bundle.meta.optT; tr.ema.optimizationStep = bundle.meta.emaStep; tr.ema.curDecay = bundle.meta.curDecay;
+      return tr;
+    }
+    // 跑一段：[from, to) 的步，回傳損失、最後的主機狀態
+    async function runSeg(tr, from, to) {
+      const st = PF.createStepper(dev, tr, {}); const losses = []; const t0 = performance.now();
+      for (let s = from; s < to; s++) { const r = await PF.trainStep(st, tr, itemsAt(s), { lr: LR }); tr.step = s + 1; losses.push(r.loss); }
+      await st.sync(); const ms = (performance.now() - t0) / Math.max(1, to - from);
+      st.destroy();
+      return { losses: losses, ms: ms };
+    }
+    // 路徑 A：連續 N 步（從 init）
+    async function runA() { const tr = newTrainer(loadModel(initSd)); const r = await runSeg(tr, 0, N); return { tr: tr, losses: r.losses, ms: r.ms }; }
+    // 路徑 B：0→K、存檔、還原、K→N
+    async function runB() {
+      const tr1 = newTrainer(loadModel(initSd)); const r1 = await runSeg(tr1, 0, K);
+      const bundle = serialize(tr1);
+      const tr2 = deserialize(bundle);
+      const r2 = await runSeg(tr2, K, N);
+      return { tr: tr2, losses: r1.losses.concat(r2.losses), ms: (r1.ms + r2.ms) / 2 };
+    }
+    // 每次只跑一條路徑（每條路徑重新載入頁面）：同一頁面連跑多個步進器會越跑越慢（步進器的圖快取不隨 destroy 釋放），所以結果存進 IndexedDB 再比較
+    const snap = (tr) => ({ W: TR.leaves(tr.W).map((a) => Float64Array.from(a)), m: tr.opt.m.map((a) => Float64Array.from(a)), v: tr.opt.v.map((a) => Float64Array.from(a)), ema: TR.leaves(tr.ema.shadow).map((a) => Float64Array.from(a)) });
+    const idb = () => new Promise((res, rej) => { const q = indexedDB.open('pixart_cont', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    const idbPut = async (k, v) => { const db = await idb(); await new Promise((res, rej) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); };
+    const idbGet = async (k) => { const db = await idb(); return new Promise((res, rej) => { const r = db.transaction('s').objectStore('s').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); };
+    function cmp(x, y) {
+      const res = {};
+      for (const g of ['W', 'm', 'v', 'ema']) {
+        let mx = 0, mxa = 0; const a = x[g], b = y[g];
+        a.forEach((arr, i) => { for (let j = 0; j < arr.length; j++) { const d = Math.abs(arr[j] - b[i][j]); if (d > mx) mx = d; const av = Math.abs(arr[j]); if (av > mxa) mxa = av; } });
+        res[g] = { max_abs: mx, max_abs_of_ref: mxa, rel: mx / Math.max(mxa, 1e-30) };
+      }
+      return res;
+    }
+    const lossCmp = (la, lb, from) => { let mx = 0; for (let i = from; i < la.length; i++) mx = Math.max(mx, Math.abs(la[i] - lb[i]) / Math.max(Math.abs(la[i]), 1e-30)); return mx; };
+    const run = qs.get('run') || 'A';
+    out.N = N; out.K = K; out.lr = LR; out.run = run;
+    show();
+    if (run === 'A' || run === 'A2') {
+      const R = await runA(); await idbPut(run + '_' + N, { snap: snap(R.tr), losses: R.losses });
+      out.ms_per_step = R.ms; out.saved = run; out.loss_final = R.losses[N - 1];
+    } else if (run === 'B') {
+      const B = await runB(); const Bs = snap(B.tr);
+      const A = await idbGet('A_' + N), A2 = await idbGet('A2_' + N);
+      if (!A || !A2) throw new Error('請先跑 run=A 與 run=A2（IndexedDB 沒有結果）');
+      out.ms_per_step = B.ms;
+      out.A_vs_A2 = cmp(A.snap, A2.snap);
+      out.B_vs_A = cmp(Bs, A.snap);
+      out.loss_rel_max_A_vs_A2 = lossCmp(A.losses, A2.losses, 0);
+      out.loss_rel_max_B_vs_A = lossCmp(A.losses, B.losses, 0);
+      out.loss_rel_max_B_vs_A_after_K = lossCmp(A.losses, B.losses, K);
+      out.loss_final = { A: A.losses[N - 1], A2: A2.losses[N - 1], B: B.losses[N - 1] };
+    }
+    out.stage = 'done';
+    show();
+  } catch (e) {
+    out.ok = false; out.error = String(e && e.stack || e).slice(0, 800); show();
+  }
+})();
+</script>
+</body>
+</html>
