@@ -1,5 +1,12 @@
 # 變更記錄
 
+## 1.4.0
+
+- 新增 `ops/pixart_cpu.js`：PixArt 風格文字條件 DiT 的 CPU 參考（Float64），**只含前向**：patch 嵌入（矩陣乘）與固定位置、正弦時間步（256 維）、ada_norm_single 調變、文字嵌入表與 caption projection、自注意力、交叉注意力（K/V 來自文字側）、FFN、輸出層。
+- 新增 `tools/gen_pixart_fixture.py`（用 diffusers 0.35.2 的 PixArtTransformer2DModel，權重全部重新隨機，8×8×3、patch 2、D＝16、2 頭、2 區塊、3 個文字詞元）與 `tools/pixart_fixture.json`。
+- 新增 `ops/pixart_layerB_test.js`：逐層對 diffusers（同權重，Float64）。實測最大絕對誤差：時間步 3.6e-15、時間嵌入 1.9e-16、調變 1.1e-16、patch＋位置 2.2e-16、文字 5.6e-17、區塊 0 與 1 皆 4.4e-16、最終 ε 5.6e-16（門檻 1e-9）。
+- 未做：反向（整區塊梯度）、WGSL 版、文字條件的訓練接線（studio 端）。這一版的版本號只代表前向參考。
+
 ## 1.3.0
 
 - 新增 `ops/nn_bwd_gpu.js`：反向核心的 WebGPU（WGSL）版本，與 `ops/nn_bwd.js` 同介面（多一個 opts）：
