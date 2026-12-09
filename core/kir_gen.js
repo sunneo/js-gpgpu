@@ -320,11 +320,11 @@
             if (s.k === 'if' || s.k === 'for') return [Object.assign({}, s, { body: dropStores(s.body, keep) })];
             return [s];
         });
-        return outs.map((o) => ({
-            name: kernel.name + '__' + o.name,
-            params: kernel.params.filter((p) => p.kind !== 'buf' || p.access !== 'out' || p.name === o.name),
-            body: dropStores(kernel.body, o.name)
-        }));
+        const used = (node, names) => { if (node && typeof node === 'object') { if (typeof node.buf === 'string') names.add(node.buf); for (const v of Object.values(node)) used(v, names); } return names; };
+        return outs.map((o) => {
+            const body = dropStores(kernel.body, o.name), names = used(body, new Set());
+            return { name: kernel.name + '__' + o.name, params: kernel.params.filter((p) => p.kind !== 'buf' || (p.access === 'out' ? p.name === o.name : names.has(p.name))), body };
+        });
     }
     return { toWgsl, toGlsl, fl, SCALAR_MARK, singleOutKernels };
 });

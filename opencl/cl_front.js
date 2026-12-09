@@ -119,34 +119,39 @@
             if (isP(';')) { next(); return []; }
             if (isId('for')) return forStmt(sc, bufs, scalarsT);
             if (isId('if')) {
-                next(); expectP('('); const c = expr(sc, bufs, scalarsT); expectP(')');
-                if (c.k !== 'cmp') fail('if 的條件要是比較式（例如 if (i < n)）');
+                next(); expectP('('); const conds = [expr(sc, bufs, scalarsT)]; while (isP('&&')) { next(); conds.push(expr(sc, bufs, scalarsT)); } expectP(')');
+                if (conds.some((c) => c.k !== 'cmp')) fail('if 的條件要是比較式（例如 if (i < n)）');
                 if (isId('else')) fail('else 不支援（改用兩個 if 或 ?:）');
                 const inner = new Map(sc); let body;
                 if (isP('{')) { next(); body = []; while (!isP('}')) { if (peek().t === 'eof') fail('大括號不成對'); body.push(...stmt(inner, bufs, scalarsT)); } next(); }
                 else body = stmt(inner, bufs, scalarsT);
-                return [{ k: 'if', c, body }];
+                // a && b：拆成巢狀 if（沒有 else，語意相同）
+                return conds.reduceRight((inside, c) => [{ k: 'if', c, body: inside }], body);
             }
             if (isId('while') || isId('do') || isId('switch') || isId('return') || isId('break') || isId('continue')) fail(`${peek().v} 語句不支援`);
             if (isP('{')) { next(); const inner = new Map(sc); const b = []; while (!isP('}')) { if (peek().t === 'eof') fail('大括號不成對'); b.push(...stmt(inner, bufs, scalarsT)); } next(); return b; }
             if (isId('float') || isId('int') || isId('float4')) {
                 const ty = next().v;
-                const name = expectId();
-                if (sc.has(name) || scalarsT.has(name) || bufs.has(name)) fail(`變數 ${name} 重複宣告（本子集不允許遮蔽）`);
-                expectP('=');
-                if (ty === 'float4') {
-                    const vec = vecExpr(sc, bufs, scalarsT);
-                    expectP(';');
-                    const names = ['x', 'y', 'z', 'w'].map((c) => `${name}_${c}`);
-                    sc.set(name, { vec: true, names });
-                    return vec.es.map((e, k) => ({ k: 'let', name: names[k], t: 'f32', e }));
-                }
-                const want = ty === 'float' ? 'f32' : 'i32';
-                const e = expr(sc, bufs, scalarsT);
+                const out = [];
+                // 一行可以宣告多個：float a = 0.0f, b = 1.0f;（後面的初值看得到前面的名字）
+                do {
+                    const name = expectId();
+                    if (sc.has(name) || scalarsT.has(name) || bufs.has(name)) fail(`變數 ${name} 重複宣告（本子集不允許遮蔽）`);
+                    expectP('=');
+                    if (ty === 'float4') {
+                        const vec = vecExpr(sc, bufs, scalarsT);
+                        const names = ['x', 'y', 'z', 'w'].map((c) => `${name}_${c}`);
+                        sc.set(name, { vec: true, names });
+                        out.push(...vec.es.map((e, k) => ({ k: 'let', name: names[k], t: 'f32', e })));
+                    } else {
+                        const want = ty === 'float' ? 'f32' : 'i32';
+                        const ce = coerce(expr(sc, bufs, scalarsT), want);
+                        sc.set(name, { t: want });
+                        out.push({ k: 'let', name, t: want, e: ce });
+                    }
+                } while (isP(',') && next());
                 expectP(';');
-                const ce = coerce(e, want);
-                sc.set(name, { t: want });
-                return [{ k: 'let', name, t: want, e: ce }];
+                return out;
             }
             if (peek().t === 'id' && isP('[', 1)) {
                 // 寫入 buffer：buf[idx] = expr;

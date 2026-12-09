@@ -211,7 +211,26 @@
         };
         const wgFor = (kernel) => wgOf.get(kernel) || wgDefault;
         // 呼叫格式與 runGl／WebGL2 裝置相同：out 必須就是 binds 裡輸出參數的那個緩衝區
-        const dispatch = (kernel, binds, out, scalars, N) => { if (!(N >= 1)) return; dispatchWg(kernel, binds, scalars, N, wgFor(kernel), out); };   // N＝0：空派送，不做事（一致性套件 bound_empty）
+        // 多個輸出的核心：緩衝區數量在裝置上限內就一次算完（WGSL 支援多個可寫緩衝區）；超過上限才拆成單一輸出的核心依序派送。
+        const splitCache = new WeakMap();
+        const partsOf = (kernel) => {
+            if (!splitCache.has(kernel)) {
+                const bufs = kernel.params.filter((p) => p.kind === 'buf');
+                const limit = (gdev.limits && gdev.limits.maxStorageBuffersPerShaderStage) || 8;
+                splitCache.set(kernel, bufs.length <= limit ? [kernel] : GEN.singleOutKernels(kernel));
+            }
+            return splitCache.get(kernel);
+        };
+        const dispatch = (kernel, binds, out, scalars, N) => {
+            if (!(N >= 1)) return;   // N＝0：空派送，不做事
+            const outs = kernel.params.filter((p) => p.kind === 'buf' && p.access === 'out');
+            if (outs.length <= 1) { dispatchWg(kernel, binds, scalars, N, wgFor(kernel), out); return; }
+            // 輸出彼此、或輸出與輸入是同一個緩衝區時，拆開派送的結果會不一樣：一律拒絕（呼叫端退回主機）
+            for (const o of outs) for (const q of kernel.params) if (q.kind === 'buf' && q.name !== o.name && binds[q.name] === binds[o.name]) throw new Error('輸出 ' + o.name + ' 與 ' + q.name + ' 是同一個緩衝區');
+            const parts = partsOf(kernel);
+            if (parts.length === 1) { dispatchWg(kernel, binds, scalars, N, wgFor(kernel), out); return; }
+            for (const part of parts) dispatchWg(part, binds, scalars, N, wgFor(kernel), binds[part.params.find((q) => q.access === 'out').name]);
+        };
         // on：false＝一般版；true＝分塊（展開 1）；數字 U＝分塊且內層展開 U 次（要整除工作群大小）
         // 預設分塊（tile）：o.tile 為 false 關掉，或數字 U 指定展開次數；單一核心可用 setTiling 覆寫
         const defTile = o.tile === undefined || o.tile === true ? 1 : (o.tile === false ? 0 : (Number(o.tile) || 0));

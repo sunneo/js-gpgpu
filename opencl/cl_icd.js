@@ -395,7 +395,7 @@
             // 主機路線（子緩衝區需要位元組偏移、或單純想不經裝置）：KIR 的 JS 後端直接跑在主機位元組的 float 視圖上，與裝置路線同一個核心
             launchHost: (program, name, hostBinds, scalars, N) => {
                 const k = program.kernels[name].kir, bufs = {}; for (const p of k.params) if (p.kind === 'buf') { const u = hostBinds[p.name]; bufs[p.name] = new Float32Array(u.buffer, u.byteOffset, u.byteLength >> 2); }
-                FaKir.runJs(k, bufs, scalars, N); const out = k.params.find((p) => p.kind === 'buf' && p.access === 'out'); return { written: out ? [out.name] : [] };
+                FaKir.runJs(k, bufs, scalars, N); return { written: k.params.filter((p) => p.kind === 'buf' && p.access === 'out').map((p) => p.name) };
             }
         };
     }
@@ -485,13 +485,13 @@
             compileIL(il, options, spec) {   // SPIR-V：只有主機路線（clc 的執行期）；KIR 的 GPU 路線只收 OpenCL C 轉出的 KIR
                 const SPV = o.mods.FaSpv; if (!SPV) return { ok: false, log: '沒有 SPIR-V 後端（mods.FaSpv）', kernels: {} };
                 const r = SPV.compile(il, { spec }); if (!r.ok) return { ok: false, log: r.log, kernels: {} };
-                // SPIR-V→KIR（FaSpvKir）：轉得成、KIR 驗證過、參數名一致、剛好一個輸出的核心走 GPU；其餘走主機路線（clc 執行期）。
+                // SPIR-V→KIR（FaSpvKir）：轉得成、KIR 驗證過、參數名一致、有輸出的核心走 GPU；其餘走主機路線（clc 執行期）。
                 const KR = o.mods.FaSpvKir ? o.mods.FaSpvKir.compile(il) : null, kernels = {};
                 for (const n of Object.keys(r.kernels)) {
                     let params = r.kernels[n].params, gpu = null; const kir = KR && KR.ok && KR.kernels[n] ? KR.kernels[n].kir : null;
                     if (kir && FaKir.validate(kir).ok && (!o.canGenerate || o.canGenerate(kir)) && kir.params.length === params.length && kir.params.every((q, i) => q.name === params[i].name && (q.kind === 'buf') === (params[i].kind === 'buf'))) {
                         const outs = kir.params.filter((p) => p.kind === 'buf' && p.access === 'out');
-                        if (outs.length === 1) { gpu = { kir, out: outs[0].name }; params = params.map((p) => { const q = p.kind === 'buf' ? kir.params.find((x) => x.name === p.name) : null; return q ? Object.assign({}, p, { access: q.access }) : p; }); }
+                        if (outs.length >= 1) { gpu = { kir, out: outs[0].name }; params = params.map((p) => { const q = p.kind === 'buf' ? kir.params.find((x) => x.name === p.name) : null; return q ? Object.assign({}, p, { access: q.access }) : p; }); }
                     }
                     kernels[n] = { params, gpu, host: !gpu };
                 }
@@ -519,9 +519,9 @@
                     const kir = kirBy[n] || null; let params;
                     if (cr.ok) params = cr.kernels[n].params;
                     else params = kir.params.map((p) => (p.kind === 'buf' ? { name: p.name, kind: 'buf', type: p.elem, access: p.access } : { name: p.name, kind: 'scalar', type: p.type }));
-                    // GPU 路線的條件：KIR 核心可用、緩衝區全是 float、剛好一個輸出（KIR 裝置的派送介面一次一個輸出）
+                    // GPU 路線的條件：KIR 核心可用、緩衝區全是 float、至少一個輸出（多個輸出由裝置驅動處理）
                     const outs = kir ? kir.params.filter((p) => p.kind === 'buf' && p.access === 'out') : [];
-                    const gpu = !!kir && outs.length === 1 ? { kir, out: outs[0].name } : null;
+                    const gpu = !!kir && outs.length >= 1 ? { kir, out: outs[0].name } : null;
                     // 裝置路線的輸入／輸出判定用 KIR 的（它看得出「純輸出」，載入器據此不上傳輸出緩衝區）；clc 只看得到 const 與否
                     if (gpu) params = params.map((p) => { const q = p.kind === 'buf' ? kir.params.find((x) => x.name === p.name) : null; return q ? Object.assign({}, p, { access: q.access }) : p; });
                     kernels[n] = { params, gpu, host: !gpu };
