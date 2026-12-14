@@ -14,13 +14,18 @@ const GLC = { VERTEX: 0x8B31, FRAG: 0x8B30, COMPILE: 0x8B81, LINK: 0x8B82, TEX2D
 const NOTE_T3 = 'WebGL2 版尚未實作';  // 僅供舊測試參照；新版降級原因以實際狀態為準
 
 // 取得 WebGL2 上下文：opts.gl 可注入（測試用）；瀏覽器用 OffscreenCanvas；沒有就 null
+// 一個執行環境只開一個上下文：瀏覽器同時只容許十幾個 WebGL 上下文，每次運算都新開會一直擠掉舊的、洗版警告，而且很慢
+let glCached = null, glCtor = null;
 function getGl(opts) {
   const o = opts || {};
   if (o.gl !== undefined) return o.gl;
-  if (typeof OffscreenCanvas !== 'undefined') {
-    try { return new OffscreenCanvas(1, 1).getContext('webgl2'); } catch (e) { return null; }
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  const lost = !!(glCached && glCached.isContextLost && glCached.isContextLost());
+  if (glCtor !== OffscreenCanvas || lost) {
+    glCtor = OffscreenCanvas;
+    try { glCached = new OffscreenCanvas(1, 1).getContext('webgl2'); } catch (e) { glCached = null; }
   }
-  return null;
+  return glCached;
 }
 // WebGL2 可用性：需要上下文，且需要 EXT_color_buffer_float（浮點渲染目標）。沒有編碼退路（RGBA8 打包未實作）。
 function glSupport(gl) {
@@ -87,6 +92,8 @@ function glRun(gl, fsSrc, ins, uni, n, samplerNames) {
   // 釋放（假上下文不一定有全部方法，逐一檢查）
   [...texs, outTex].forEach((t) => { if (gl.deleteTexture) gl.deleteTexture(t); });
   if (gl.deleteFramebuffer) gl.deleteFramebuffer(fb);
+  if (gl.deleteProgram) gl.deleteProgram(prog);
+  if (gl.deleteShader) { gl.deleteShader(vs); gl.deleteShader(fs); }
   return out;
 }
 
@@ -304,7 +311,7 @@ async function tryLayers(name, opts, gpuFn, glFn, refFn) {
   const o = opts || {};
   const nav = o.navigator !== undefined ? o.navigator : (typeof navigator !== 'undefined' ? navigator : undefined);
   const notes = [];
-  const glAvail = glSupport(getGl(o)).ok && !!glFn ? 'native' : 'missing';  // webgl2 欄位回報「這個核心的 WebGL2 層是否可用」
+  const glAvail = !!glFn && glSupport(getGl(o)).ok ? 'native' : 'missing';  // webgl2 欄位回報「這個核心的 WebGL2 層是否可用」；沒有 WebGL2 版就不必開上下文
   const g = await getDevice(nav);
   if (g.dev) {
     try { return { result: await gpuFn(g.dev), info: layerInfo(name, 'T1', '', glAvail) }; }
